@@ -35,7 +35,7 @@
       "no_interval_meters": "This account has no meters with interval data.",
       "no_meters_selected": "Select at least one meter.",
       "unknown": "Unexpected error. Check the Home Assistant log.",
-      "password_change_required": "SAPN is asking for a new password. Sign in at https://customer.portal.sapowernetworks.com.au/meterdata/CADSiteLogin to set one, then try again."
+      "password_change_required": "SAPN is asking for a new password. Sign in on the SAPN website to set one, then try again."
     },
     "abort": {
       "already_configured": "This SAPN account is already configured.",
@@ -62,7 +62,7 @@
       "cannot_connect": "Could not reach the SAPN portal. Try again later.",
       "portal_error": "The SAPN portal did not respond as expected. It may be down for maintenance; try again later.",
       "unknown": "Unexpected error. Check the Home Assistant log.",
-      "password_change_required": "SAPN is asking for a new password. Sign in at https://customer.portal.sapowernetworks.com.au/meterdata/CADSiteLogin to set one, then try again."
+      "password_change_required": "SAPN is asking for a new password. Sign in on the SAPN website to set one, then try again."
     },
     "abort": {
       "invalid_auth": "SAPN rejected the saved login. Home Assistant will ask for the new password.",
@@ -70,7 +70,7 @@
       "portal_error": "The SAPN portal did not respond as expected. It may be down for maintenance; try again later.",
       "no_interval_meters": "This account has no meters with interval data.",
       "unknown": "Unexpected error. Check the Home Assistant log.",
-      "password_change_required": "SAPN is asking for a new password. Sign in at https://customer.portal.sapowernetworks.com.au/meterdata/CADSiteLogin to set one, then try again."
+      "password_change_required": "SAPN is asking for a new password. Sign in on the SAPN website to set one, then try again."
     }
   },
   "selector": {

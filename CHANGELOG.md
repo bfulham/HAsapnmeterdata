@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.1
+
+### Changed
+
+- Meter devices link to the account device with `via_device_id`, replacing
+  the deprecated `via_device`, which stops working in Home Assistant 2027.8.0.
+  Home Assistant before 2026.8 keeps using `via_device`.
+
 ## 1.0.0
 
 Complete rewrite. Existing entries must be deleted and added again; their

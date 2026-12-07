@@ -46,6 +46,7 @@ from .portal import (
     SAPNConnectionError,
     SAPNLoginFailedError,
     SAPNNoDataError,
+    SAPNPasswordChangeRequiredError,
     SAPNPortalError,
 )
 from .series import summarize_nem12
@@ -77,6 +78,8 @@ def _error_key(err: Exception) -> str:
     """Map a portal error to a form error key."""
     if isinstance(err, (SAPNAuthError, SAPNLoginFailedError)):
         return "invalid_auth"
+    if isinstance(err, SAPNPasswordChangeRequiredError):
+        return "password_change_required"
     if isinstance(err, SAPNConnectionError):
         return "cannot_connect"
     if isinstance(err, SAPNPortalError):

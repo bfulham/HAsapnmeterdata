@@ -28,6 +28,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
@@ -44,9 +45,11 @@ from .const import (
     HISTORY_CHUNK_DAYS,
     HISTORY_EMPTY_DAYS,
     HISTORY_MAX_DAYS,
+    ISSUE_PASSWORD_CHANGE,
     LOGGER,
     LOGIN_FAILURES_BEFORE_REAUTH,
     PENDING_RETENTION_DAYS,
+    PORTAL_LOGIN_URL,
     REQUEST_DELAY_SECONDS,
     STATUS_ERROR,
     STATUS_SYNCING,
@@ -62,6 +65,7 @@ from .portal import (
     SAPNError,
     SAPNLoginFailedError,
     SAPNNoDataError,
+    SAPNPasswordChangeRequiredError,
     SAPNPortalError,
 )
 from .series import DaySummary, day_start_utc, merge_points, summarize_nem12
@@ -287,7 +291,11 @@ class SAPNCoordinator(DataUpdateCoordinator[SyncStatus]):
                 self.async_update_listeners()
             try:
                 waiting = await self._async_sync()
+            except SAPNPasswordChangeRequiredError as err:
+                self._async_report_password_change()
+                return self._failed(err)
             except SAPNAuthError as err:
+                self._async_clear_password_change()
                 raise ConfigEntryAuthFailed(f"SAPN rejected the login: {err}") from err
             except SAPNLoginFailedError as err:
                 self._login_failures += 1
@@ -304,6 +312,7 @@ class SAPNCoordinator(DataUpdateCoordinator[SyncStatus]):
                 return self._failed(err)
 
             self._login_failures = 0
+            self._async_clear_password_change()
             if self._meter_errors:
                 return self._failed(
                     "; ".join(
@@ -321,6 +330,29 @@ class SAPNCoordinator(DataUpdateCoordinator[SyncStatus]):
             return self._status(
                 STATUS_WAITING if waiting else STATUS_UP_TO_DATE, next_sync
             )
+
+    @property
+    def _password_change_issue_id(self) -> str:
+        return f"{ISSUE_PASSWORD_CHANGE}_{self.config_entry.entry_id}"
+
+    @callback
+    def _async_report_password_change(self) -> None:
+        """Tell the user that SAPN wants a new password."""
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            self._password_change_issue_id,
+            is_fixable=False,
+            severity=ir.IssueSeverity.ERROR,
+            learn_more_url=PORTAL_LOGIN_URL,
+            translation_key=ISSUE_PASSWORD_CHANGE,
+            translation_placeholders={"email": self.config_entry.data[CONF_EMAIL]},
+        )
+
+    @callback
+    def _async_clear_password_change(self) -> None:
+        """Remove the new-password issue once sign-in no longer asks for one."""
+        ir.async_delete_issue(self.hass, DOMAIN, self._password_change_issue_id)
 
     def _failed(self, err: Exception | str) -> SyncStatus:
         self._failures += 1

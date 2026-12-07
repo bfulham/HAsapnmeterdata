@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
 
-from .const import DOMAIN, LOGGER, STORE_VERSION
+from .const import DOMAIN, ISSUE_PASSWORD_CHANGE, LOGGER, STORE_VERSION
 from .coordinator import SAPNConfigEntry, SAPNCoordinator
 
 PLATFORMS = [Platform.BUTTON, Platform.SENSOR]
@@ -38,6 +39,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: SAPNConfigEntry) -> boo
 
 async def async_remove_entry(hass: HomeAssistant, entry: SAPNConfigEntry) -> None:
     """Delete saved import progress. Imported statistics are kept."""
+    ir.async_delete_issue(hass, DOMAIN, f"{ISSUE_PASSWORD_CHANGE}_{entry.entry_id}")
     await Store(hass, STORE_VERSION, f"{DOMAIN}.{entry.entry_id}").async_remove()
 
 

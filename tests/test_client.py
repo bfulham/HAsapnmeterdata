@@ -19,16 +19,21 @@ from custom_components.sapnmeterdata.portal import (
     SAPNConnectionError,
     SAPNLoginFailedError,
     SAPNNoDataError,
+    SAPNPasswordChangeRequiredError,
     SAPNPortalError,
 )
 from custom_components.sapnmeterdata.portal.client import (
     extract_remoting_config,
     login_rejection_message,
+    looks_like_password_change_page,
     portal_date,
 )
 
 from .common import EMAIL, NMI, PASSWORD
 
+CHANGE_PASSWORD_HTML = """<html><body><h1>Change Your Password</h1>
+<form method="post"><input type="password" name="j_id0:form:newPassword" />
+<input type="password" name="j_id0:form:confirmPassword" /></form></body></html>"""
 FORM = "loginPage:SiteTemplate:siteLogin:loginComponent:loginForm"
 LOGIN_HTML = f"""<html><body><form id="{FORM}" method="post">
 <input type="text" name="{FORM}:username" />
@@ -80,6 +85,7 @@ class PortalState:
         "Make sure the username and password are correct."
     )
     maintenance: bool = False
+    must_change_password: bool = False
     expire_sessions: int = 0
     nem12: str | None = "200,2001234567,E1,E1,E1,,M,KWH,05,\n900\n"
     logins: int = 0
@@ -120,7 +126,8 @@ def make_app(state: PortalState) -> web.Application:
         )
 
     async def frontdoor(request: web.Request) -> web.Response:
-        response = web.HTTPFound("/meterdata/CADAccountPage")
+        target = "CADChangePassword" if state.must_change_password else "CADAccountPage"
+        response = web.HTTPFound(f"/meterdata/{target}")
         response.set_cookie("sid", request.query["sid"])
         raise response
 
@@ -132,6 +139,8 @@ def make_app(state: PortalState) -> web.Application:
             sessions.clear()
             return web.Response(text=LOGIN_HTML.format(message=""))
         name = request.match_info["page"]
+        if name == "CADChangePassword":
+            return web.Response(text=CHANGE_PASSWORD_HTML)
         if name == "CADAccountPage":
             return web.Response(
                 text=remoting_page("CADAccountController", "getNMIAssignments")
@@ -270,6 +279,38 @@ async def test_login_form_without_message(
     state.rejection = ""
     with pytest.raises(SAPNLoginFailedError):
         await portal_client.login()
+
+
+async def test_password_change_required(
+    portal_client: SAPNClient, state: PortalState
+) -> None:
+    """A redirect to the change password page is reported, not retried."""
+    state.must_change_password = True
+    with pytest.raises(SAPNPasswordChangeRequiredError):
+        await portal_client.login()
+    assert state.logins == 1
+
+
+@pytest.mark.parametrize(
+    ("document", "url", "expected"),
+    [
+        ("<html></html>", "https://x.test/meterdata/CADChangePassword", True),
+        ("<html></html>", "https://x.test/_ui/system/security/ChangePassword", True),
+        (CHANGE_PASSWORD_HTML, "", True),
+        (LOGIN_HTML.format(message=""), "https://x.test/meterdata/CADSiteLogin", False),
+        (remoting_page("CADAccountController", "getNMIAssignments"), "", False),
+        (
+            "<p>Forgot your password?</p>",
+            "https://x.test/meterdata/CADAccountPage",
+            False,
+        ),
+    ],
+)
+def test_password_change_page_detection(
+    document: str, url: str, expected: bool
+) -> None:
+    """The change password page is recognised by address or by its form."""
+    assert looks_like_password_change_page(document, url) is expected
 
 
 async def test_maintenance_page(portal_client: SAPNClient, state: PortalState) -> None:

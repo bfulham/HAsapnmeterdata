@@ -12,6 +12,7 @@ from .client import (
     SAPNError,
     SAPNLoginFailedError,
     SAPNNoDataError,
+    SAPNPasswordChangeRequiredError,
     SAPNPortalError,
 )
 from .nem12 import DayReadings, NEM12Error, nmi_matches, parse_nem12
@@ -26,6 +27,7 @@ __all__ = [
     "SAPNError",
     "SAPNLoginFailedError",
     "SAPNNoDataError",
+    "SAPNPasswordChangeRequiredError",
     "SAPNPortalError",
     "nmi_matches",
     "parse_nem12",

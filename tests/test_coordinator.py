@@ -393,6 +393,8 @@ async def test_password_change_is_reported_as_an_issue(
     issue = ir.async_get(hass).async_get_issue(DOMAIN, issue_id)
     assert issue is not None
     assert issue.learn_more_url == PORTAL_LOGIN_URL
+    assert issue.is_fixable
+    assert issue.data == {"entry_id": entry.entry_id}
     assert issue.translation_key == ISSUE_PASSWORD_CHANGE
     assert issue.translation_placeholders == {"email": EMAIL}
     assert entry.runtime_data.data.state == STATUS_ERROR

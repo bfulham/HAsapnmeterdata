@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import date
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import aiohttp
 
@@ -37,6 +37,9 @@ VIEW_STATE_FIELDS = (
     "com.salesforce.visualforce.ViewStateVersion",
     "com.salesforce.visualforce.ViewStateCSRF",
 )
+PASSWORD_CHANGE_MESSAGE = (
+    "SAPN is asking for a new password. Sign in on the SAPN website to set one"
+)
 DEFAULT_TIMEOUT = aiohttp.ClientTimeout(total=120)
 
 # Messages that mean the portal definitely rejected the credentials, as
@@ -47,6 +50,16 @@ _REJECTION_PATTERNS = (
     r"(?:user ?name|email) (?:and|or) password",
     r"account (?:has been |is )?(?:locked|disabled|frozen)",
     r"too many (?:failed )?(?:login )?attempts",
+)
+# Salesforce sites send users with an expired or reset password to a page
+# whose address contains "changepassword", and its form has "new password"
+# and "confirm password" fields.
+_PASSWORD_CHANGE_URL = re.compile(
+    r"change[-_ ]?password|password[-_ ]?(?:change|expired|reset)", re.IGNORECASE
+)
+_PASSWORD_CHANGE_FIELD = re.compile(
+    r"""<input[^>]+(?:name|id)\s*=\s*['"][^'"]*(?:new|confirm)[-_]?password""",
+    re.IGNORECASE,
 )
 _NON_INTERVAL_MARKERS = ("basic", "manual", "accumulation")
 _INTERVAL_MARKERS = ("interval", "smart", "advanced")
@@ -80,6 +93,14 @@ class SAPNPortalError(SAPNError):
 
 class SAPNLoginFailedError(SAPNPortalError):
     """Login did not complete, but the portal gave no rejection message."""
+
+
+class SAPNPasswordChangeRequiredError(SAPNError):
+    """The portal wants the user to set a new password before signing in.
+
+    This is not retried, and it is not a rejected password: the user must
+    sign in on the SAPN website and choose a new one.
+    """
 
 
 class SAPNNoDataError(SAPNError):
@@ -188,6 +209,13 @@ def looks_like_login_page(document: str) -> bool:
         "loginComponent:loginForm:username" in document
         and "loginComponent:loginForm:password" in document
     )
+
+
+def looks_like_password_change_page(document: str, url: str = "") -> bool:
+    """Return whether a page asks the user to choose a new password."""
+    if _PASSWORD_CHANGE_URL.search(urlsplit(url).path):
+        return True
+    return _PASSWORD_CHANGE_FIELD.search(document) is not None
 
 
 def login_rejection_message(document: str) -> str | None:
@@ -321,11 +349,17 @@ class SAPNClient:
 
         redirect = extract_redirect(response)
         if redirect is not None:
-            landing, _ = await self._request("GET", urljoin(response_url, redirect))
+            landing, landing_url = await self._request(
+                "GET", urljoin(response_url, redirect)
+            )
+            if looks_like_password_change_page(landing, landing_url):
+                raise SAPNPasswordChangeRequiredError(PASSWORD_CHANGE_MESSAGE)
             if looks_like_login_page(landing):
                 raise SAPNLoginFailedError(
                     "SAPN returned to the login page after signing in"
                 )
+        elif looks_like_password_change_page(response, response_url):
+            raise SAPNPasswordChangeRequiredError(PASSWORD_CHANGE_MESSAGE)
         elif looks_like_login_page(response):
             if message := login_rejection_message(response):
                 raise SAPNAuthError(message)

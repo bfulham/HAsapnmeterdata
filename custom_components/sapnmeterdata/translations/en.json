@@ -34,7 +34,8 @@
       "portal_error": "The SAPN portal did not respond as expected. It may be down for maintenance; try again later.",
       "no_interval_meters": "This account has no meters with interval data.",
       "no_meters_selected": "Select at least one meter.",
-      "unknown": "Unexpected error. Check the Home Assistant log."
+      "unknown": "Unexpected error. Check the Home Assistant log.",
+      "password_change_required": "SAPN is asking for a new password. Sign in on the SAPN website to set one, then try again."
     },
     "abort": {
       "already_configured": "This SAPN account is already configured.",
@@ -60,14 +61,16 @@
       "invalid_auth": "SAPN rejected the email address or password.",
       "cannot_connect": "Could not reach the SAPN portal. Try again later.",
       "portal_error": "The SAPN portal did not respond as expected. It may be down for maintenance; try again later.",
-      "unknown": "Unexpected error. Check the Home Assistant log."
+      "unknown": "Unexpected error. Check the Home Assistant log.",
+      "password_change_required": "SAPN is asking for a new password. Sign in on the SAPN website to set one, then try again."
     },
     "abort": {
       "invalid_auth": "SAPN rejected the saved login. Home Assistant will ask for the new password.",
       "cannot_connect": "Could not reach the SAPN portal. Try again later.",
       "portal_error": "The SAPN portal did not respond as expected. It may be down for maintenance; try again later.",
       "no_interval_meters": "This account has no meters with interval data.",
-      "unknown": "Unexpected error. Check the Home Assistant log."
+      "unknown": "Unexpected error. Check the Home Assistant log.",
+      "password_change_required": "SAPN is asking for a new password. Sign in on the SAPN website to set one, then try again."
     }
   },
   "selector": {
@@ -107,6 +110,29 @@
     "button": {
       "sync_now": {
         "name": "Sync now"
+      }
+    }
+  },
+  "issues": {
+    "password_change_required": {
+      "title": "SAPN needs you to set a new password",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Enter your new SAPN password",
+            "description": "SA Power Networks is asking you to choose a new password for {email} before it will let Home Assistant sign in, so meter data is not updating.\n\nFirst sign in at [the SAPN website]({url}) and set a new password. Then enter that new password here.",
+            "data": {
+              "password": "New password"
+            }
+          }
+        },
+        "error": {
+          "invalid_auth": "SAPN rejected the email address or password.",
+          "password_change_required": "SAPN is still asking for a new password. Sign in at the SAPN website to set one first.",
+          "cannot_connect": "Could not reach the SAPN portal. Try again later.",
+          "portal_error": "The SAPN portal did not respond as expected. It may be down for maintenance; try again later.",
+          "unknown": "Unexpected error. Check the Home Assistant log."
+        }
       }
     }
   }

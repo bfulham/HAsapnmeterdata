@@ -26,6 +26,7 @@ from custom_components.sapnmeterdata.portal import (
     MeterAssignment,
     SAPNAuthError,
     SAPNConnectionError,
+    SAPNPasswordChangeRequiredError,
     SAPNPortalError,
 )
 
@@ -145,6 +146,7 @@ async def test_full_flow(hass: HomeAssistant, account: FakePortal) -> None:
     [
         (SAPNAuthError("Your login attempt has failed."), "invalid_auth"),
         (SAPNConnectionError("timeout"), "cannot_connect"),
+        (SAPNPasswordChangeRequiredError("new password"), "password_change_required"),
         (SAPNPortalError("maintenance"), "portal_error"),
         (RuntimeError("bug"), "unknown"),
     ],

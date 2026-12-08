@@ -16,6 +16,7 @@ from homeassistant.components.recorder.statistics import (
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.components.recorder.common import (
     async_wait_recording_done,
@@ -25,6 +26,8 @@ from custom_components.sapnmeterdata.const import (
     CHANNEL_IGNORE,
     CONF_CHANNELS,
     DOMAIN,
+    ISSUE_PASSWORD_CHANGE,
+    PORTAL_LOGIN_URL,
     STATUS_ERROR,
     STATUS_UP_TO_DATE,
     STATUS_WAITING,
@@ -33,6 +36,7 @@ from custom_components.sapnmeterdata.portal import (
     SAPNAuthError,
     SAPNConnectionError,
     SAPNLoginFailedError,
+    SAPNPasswordChangeRequiredError,
     SAPNPortalError,
 )
 from custom_components.sapnmeterdata.series import day_start_utc
@@ -45,6 +49,7 @@ from .common import (
     B1,
     E1,
     E2,
+    EMAIL,
     FIRST,
     LATEST,
     NMI,
@@ -373,6 +378,31 @@ async def test_repeated_unexplained_login_failures_start_reauth(
     await async_sync(hass, entry)
     flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
     assert [flow["context"]["source"] for flow in flows] == [SOURCE_REAUTH]
+
+
+async def test_password_change_is_reported_as_an_issue(
+    recorder_mock: Recorder, hass: HomeAssistant, portal: FakePortal
+) -> None:
+    """A required password change raises a repair that clears once sign-in works."""
+    portal.add(NMI, "E1", FIRST, LATEST)
+    entry = await async_setup(hass)
+    portal.login_errors = [SAPNPasswordChangeRequiredError("Set a new password")]
+    await async_sync(hass, entry)
+
+    issue_id = f"{ISSUE_PASSWORD_CHANGE}_{entry.entry_id}"
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, issue_id)
+    assert issue is not None
+    assert issue.learn_more_url == PORTAL_LOGIN_URL
+    assert issue.is_fixable
+    assert issue.data == {"entry_id": entry.entry_id}
+    assert issue.translation_key == ISSUE_PASSWORD_CHANGE
+    assert issue.translation_placeholders == {"email": EMAIL}
+    assert entry.runtime_data.data.state == STATUS_ERROR
+    assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+
+    await async_sync(hass, entry)
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
+    assert entry.runtime_data.data.state == STATUS_UP_TO_DATE
 
 
 async def test_all_channels_ignored(

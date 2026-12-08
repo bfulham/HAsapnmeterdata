@@ -36,6 +36,12 @@ CONNECTION_RETRY_SECONDS = 10.0
 # Login failures without a rejection message before asking to reauthenticate.
 LOGIN_FAILURES_BEFORE_REAUTH = 3
 
+# Where the user signs in to SAPN, and is made to choose a new password.
+PORTAL_LOGIN_URL = (
+    "https://customer.portal.sapowernetworks.com.au/meterdata/CADSiteLogin"
+)
+ISSUE_PASSWORD_CHANGE = "password_change_required"
+
 STORE_VERSION = 1
 
 STATUS_UP_TO_DATE = "up_to_date"

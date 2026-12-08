@@ -116,12 +116,11 @@
   "issues": {
     "password_change_required": {
       "title": "SAPN needs you to set a new password",
-      "description": "SA Power Networks is asking you to choose a new password for {email} before it will let Home Assistant sign in, so meter data is not updating.\n\nSelect Learn more to open the SAPN sign-in page, sign in, and set a new password. Then select Fix and enter the new password here. This message goes away once sign-in works again.",
       "fix_flow": {
         "step": {
           "confirm": {
             "title": "Enter your new SAPN password",
-            "description": "First sign in at [the SAPN website]({url}) and set a new password for {email}. Then enter that new password here.",
+            "description": "SA Power Networks is asking you to choose a new password for {email} before it will let Home Assistant sign in, so meter data is not updating.\n\nFirst sign in at [the SAPN website]({url}) and set a new password. Then enter that new password here.",
             "data": {
               "password": "New password"
             }

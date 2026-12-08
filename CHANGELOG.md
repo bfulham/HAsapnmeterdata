@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.2
+
+### Added
+
+- When SAPN asks for a new password, Home Assistant shows a repair instead of
+  a generic login error. Learn more opens the SAPN sign-in page, and Fix takes
+  the new password, checks it with SAPN and saves it. Syncing resumes once
+  sign-in works.
+
 ## 1.0.1
 
 ### Changed

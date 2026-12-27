@@ -252,6 +252,10 @@ async def test_options_flow(hass: HomeAssistant, account: FakePortal) -> None:
     entry.add_to_hass(hass)
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.MENU
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "edit_meters"}
+    )
     assert result["step_id"] == "meters"
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {CONF_NMIS: [NMI]}
@@ -292,5 +296,8 @@ async def test_options_flow_login_failure(
     entry.add_to_hass(hass)
     account.login_errors = [SAPNConnectionError("timeout")]
     result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "edit_meters"}
+    )
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "cannot_connect"

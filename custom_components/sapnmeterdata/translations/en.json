@@ -44,6 +44,63 @@
   },
   "options": {
     "step": {
+      "init": {
+        "title": "SA Power Networks options",
+        "menu_options": {
+          "edit_meters": "Meters and channels",
+          "cost": "Cost schedules"
+        }
+      },
+      "cost_schedules": {
+        "title": "Choose a meter",
+        "description": "Choose the meter whose cost schedule you want to edit.",
+        "data": {
+          "meter": "Meter"
+        }
+      },
+      "cost_menu": {
+        "title": "Cost schedule",
+        "description": "Rates for {meter}:\n\n{rates}\n\nCost statistics for the Energy dashboard are rebuilt from the energy already imported when you save.",
+        "menu_options": {
+          "add_rate": "Add a rate",
+          "remove_rate": "Remove rates",
+          "supply_charge": "Set the daily supply charge",
+          "cost_schedules": "Choose another meter",
+          "cost_save": "Save the cost schedule"
+        }
+      },
+      "add_rate": {
+        "title": "Add a rate",
+        "description": "A price for {meter}. Add one rate for each peak, shoulder, off-peak, controlled load or solar feed-in price. Where times overlap, the rate covering the fewest hours of the week applies. Times are in Home Assistant's time zone; leave From and Until at 00:00 for all day.",
+        "data": {
+          "name": "Rate name",
+          "channel": "Channel",
+          "price": "Price (c/kWh)",
+          "start": "From",
+          "end": "Until",
+          "days": "Days",
+          "limit": "Daily limit (kWh)",
+          "price_above": "Price above the limit (c/kWh)"
+        },
+        "data_description": {
+          "price": "What each kWh costs, or for a solar channel what each kWh earns.",
+          "limit": "Optional. The price changes once this many kWh have been used in a day.",
+          "price_above": "Required with a daily limit."
+        }
+      },
+      "remove_rate": {
+        "title": "Remove rates",
+        "data": {
+          "rates": "Rates to remove"
+        }
+      },
+      "supply_charge": {
+        "title": "Daily supply charge",
+        "description": "The charge per day for {meter}, in your currency, as on your bill. It is added to the cost of the first consumption channel.",
+        "data": {
+          "supply_charge": "Supply charge per day"
+        }
+      },
       "meters": {
         "title": "Choose meters",
         "description": "Select the meters to import. Newly selected meters and channels have their complete history imported in the background.\n\nBasic and manually read meters have no interval data and are not listed. Excluded: {excluded}.",
@@ -57,6 +114,7 @@
       }
     },
     "error": {
+      "limit_needs_price": "Enter the price above the limit, or clear the limit.",
       "no_meters_selected": "Select at least one meter.",
       "invalid_auth": "SAPN rejected the email address or password.",
       "cannot_connect": "Could not reach the SAPN portal. Try again later.",
@@ -74,6 +132,13 @@
     }
   },
   "selector": {
+    "rate_days": {
+      "options": {
+        "all": "Every day",
+        "weekdays": "Weekdays",
+        "weekends": "Weekends"
+      }
+    },
     "channel_type": {
       "options": {
         "consumption": "Grid consumption",

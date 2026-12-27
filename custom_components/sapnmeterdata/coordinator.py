@@ -19,7 +19,7 @@ import time
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, tzinfo
 from typing import Any
 
 import aiohttp
@@ -34,9 +34,12 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
-from .channels import enabled_channels
+from .channels import channel_settings, enabled_channels
 from .const import (
+    CHANNEL_CONSUMPTION,
+    CHANNEL_RETURN,
     CONF_CHANNELS,
+    CONF_COST_SCHEDULES,
     CONF_METER_NAMES,
     CONF_NMIS,
     CONNECTION_RETRY_SECONDS,
@@ -57,6 +60,13 @@ from .const import (
     STATUS_WAITING,
     STORE_VERSION,
 )
+from .cost import (
+    CostSchedule,
+    add_supply_charge,
+    parse_schedule,
+    price_channel,
+    schedule_signature,
+)
 from .portal import (
     NEM12Error,
     SAPNAuthError,
@@ -70,8 +80,11 @@ from .portal import (
 )
 from .series import DaySummary, day_start_utc, merge_points, summarize_nem12
 from .statistics import (
+    async_hourly_states,
     async_merge_statistics,
     async_replace_statistics,
+    cost_metadata,
+    cost_statistic_id,
     statistic_id,
     statistic_metadata,
 )
@@ -171,6 +184,22 @@ def _newest_day(data: ChannelDays) -> date | None:
     return max((day for days in data.values() for day in days), default=None)
 
 
+def _price_channels(
+    schedule: CostSchedule,
+    energy: Mapping[str, Mapping[datetime, float]],
+    supply_channel: str | None,
+    tz: tzinfo,
+) -> dict[str, dict[datetime, float]]:
+    """Return each channel's hourly costs, with the supply charge added."""
+    costs: dict[str, dict[datetime, float]] = {}
+    for channel, hours in energy.items():
+        priced = price_channel(schedule, channel, hours, tz)
+        if channel == supply_channel:
+            priced = add_supply_charge(priced, hours, schedule.supply_charge)
+        costs[channel] = priced
+    return costs
+
+
 class SAPNCoordinator(DataUpdateCoordinator[SyncStatus]):
     """Sync SAPN meter data into long-term statistics on a schedule."""
 
@@ -190,6 +219,8 @@ class SAPNCoordinator(DataUpdateCoordinator[SyncStatus]):
             hass, STORE_VERSION, f"{DOMAIN}.{entry.entry_id}"
         )
         self._streams: dict[str, Stream] = {}
+        # Per meter: the cost schedule last applied and the statistics it wrote.
+        self._costs: dict[str, dict[str, Any]] = {}
         self._lock = asyncio.Lock()
         self._failures = 0
         self._login_failures = 0
@@ -214,6 +245,7 @@ class SAPNCoordinator(DataUpdateCoordinator[SyncStatus]):
             stat_id: Stream.from_dict(raw)
             for stat_id, raw in stored.get("streams", {}).items()
         }
+        self._costs = stored.get("costs", {})
         if last_success := stored.get("last_success"):
             self._last_success = dt_util.parse_datetime(last_success)
         self.data = self._status(STATUS_SYNCING)
@@ -228,6 +260,7 @@ class SAPNCoordinator(DataUpdateCoordinator[SyncStatus]):
                 "last_success": (
                     self._last_success.isoformat() if self._last_success else None
                 ),
+                "costs": self._costs,
             }
         )
 
@@ -289,6 +322,7 @@ class SAPNCoordinator(DataUpdateCoordinator[SyncStatus]):
             if self.data is not None:
                 self.data = replace(self.data, state=STATUS_SYNCING)
                 self.async_update_listeners()
+            await self._async_reconcile_costs()
             try:
                 waiting = await self._async_sync()
             except SAPNPasswordChangeRequiredError as err:
@@ -431,6 +465,7 @@ class SAPNCoordinator(DataUpdateCoordinator[SyncStatus]):
             enabled = enabled_channels(options, nmi, known | set(history))
 
         newest = _newest_day(data)
+        rebuild_costs = False
         for channel, name in enabled.items():
             stat_id = statistic_id(nmi, channel)
             if stream := self._streams.get(stat_id):
@@ -441,6 +476,10 @@ class SAPNCoordinator(DataUpdateCoordinator[SyncStatus]):
                 await self._async_import_history(
                     nmi, channel, name, history.get(channel, {}), latest
                 )
+                rebuild_costs = True
+
+        changed = {day for days in (*data.values(), *history.values()) for day in days}
+        await self._async_update_costs(nmi, changed, rebuild_costs)
 
         lasts = [
             stream.last
@@ -448,6 +487,136 @@ class SAPNCoordinator(DataUpdateCoordinator[SyncStatus]):
             if (stream := self._streams.get(statistic_id(nmi, channel))) and stream.last
         ]
         return bool(lasts) and max(lasts) < latest
+
+    async def _async_reconcile_costs(self) -> None:
+        """Apply cost schedules that changed since costs were last calculated."""
+        for nmi in {*self.nmis, *self._costs}:
+            try:
+                await self._async_update_costs(nmi, set())
+            except Exception:
+                LOGGER.exception("Could not update SAPN costs for %s", nmi)
+        await self._async_save()
+
+    def _cost_channels(
+        self, nmi: str, schedule: CostSchedule
+    ) -> tuple[dict[str, tuple[str, str]], str | None]:
+        """Return ``{channel: (kind, name)}`` to price, and the supply charge's.
+
+        The daily supply charge is added to the first consumption channel.
+        """
+        options = self.config_entry.options
+        enabled = enabled_channels(options, nmi, self._known_channels(nmi))
+        primary = next(
+            (
+                channel
+                for channel in enabled
+                if channel_settings(options, nmi, channel)[1] == CHANNEL_CONSUMPTION
+            ),
+            None,
+        )
+        wanted = schedule.channels & set(enabled)
+        if schedule.supply_charge and primary:
+            wanted.add(primary)
+        channels = {}
+        for channel in sorted(wanted):
+            is_return = channel_settings(options, nmi, channel)[1] == CHANNEL_RETURN
+            kind = "compensation" if is_return else "cost"
+            channels[channel] = (
+                kind,
+                f"{self._statistic_name(nmi, enabled[channel])} {kind}",
+            )
+        return channels, primary if schedule.supply_charge else None
+
+    async def _async_update_costs(
+        self, nmi: str, changed: set[date], rebuild: bool = False
+    ) -> None:
+        """Write a meter's cost statistics from its imported energy.
+
+        Costs are rebuilt from the start when the schedule has changed (or
+        ``rebuild`` is set); otherwise only the ``changed`` days are repriced.
+        """
+        saved = self._costs.get(nmi, {})
+        schedule = parse_schedule(
+            self.config_entry.options.get(CONF_COST_SCHEDULES, {}).get(nmi)
+            if nmi in self.nmis
+            else None
+        )
+        channels, supply_channel = (
+            self._cost_channels(nmi, schedule) if schedule else ({}, None)
+        )
+        stat_ids = {
+            channel: cost_statistic_id(nmi, channel, kind)
+            for channel, (kind, _) in channels.items()
+        }
+        stale = set(saved.get("stats", [])) - set(stat_ids.values())
+        if stale:
+            recorder = get_instance(self.hass)
+            recorder.async_clear_statistics(sorted(stale))
+            await recorder.async_block_till_done()
+        if not channels or schedule is None:
+            self._costs.pop(nmi, None)
+            return
+
+        currency = self.hass.config.currency
+        tz = dt_util.get_default_time_zone()
+        signature = schedule_signature(
+            schedule,
+            f"{currency}|{tz}|{sorted((c, k) for c, (k, _) in channels.items())}"
+            f"|{supply_channel}",
+        )
+        full = rebuild or saved.get("signature") != signature
+        streams = {
+            channel: stream
+            for channel in channels
+            if (stream := self._streams.get(statistic_id(nmi, channel)))
+            and stream.first
+            and stream.last
+        }
+        if not streams:
+            return  # Nothing imported yet; costs follow once there is energy.
+        first = min(stream.first for stream in streams.values() if stream.first)
+        last = max(stream.last for stream in streams.values() if stream.last)
+        if full:
+            days = (first, last)
+        else:
+            in_range = [day for day in changed if first <= day <= last]
+            if not in_range:
+                self._costs[nmi] = {
+                    "signature": signature,
+                    "stats": sorted(stat_ids.values()),
+                }
+                return
+            days = (min(in_range), max(in_range))
+
+        start, end = day_start_utc(days[0]), day_start_utc(days[1]) + ONE_DAY
+        energy = {
+            channel: await async_hourly_states(
+                self.hass, statistic_id(nmi, channel), start, end
+            )
+            for channel in streams
+        }
+        costs = await self.hass.async_add_executor_job(
+            _price_channels, schedule, energy, supply_channel, tz
+        )
+        for channel, points in costs.items():
+            metadata = cost_metadata(stat_ids[channel], channels[channel][1], currency)
+            if full:
+                await async_replace_statistics(self.hass, metadata, points)
+            else:
+                await async_merge_statistics(
+                    self.hass, metadata, points, day_start_utc(first)
+                )
+        self._costs[nmi] = {
+            "signature": signature,
+            "stats": sorted(stat_ids.values()),
+        }
+        LOGGER.info(
+            "Updated SAPN costs for %s from %s to %s%s",
+            nmi,
+            days[0],
+            days[1],
+            " (rebuilt)" if full else "",
+        )
 
     def _statistic_name(self, nmi: str, channel_name: str) -> str:
         return f"SAPN {self.meter_name(nmi)} {channel_name}"

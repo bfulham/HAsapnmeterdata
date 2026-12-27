@@ -1,0 +1,211 @@
+"""Tests for pricing energy with a cost schedule."""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from custom_components.sapnmeterdata.cost import (
+    CostSchedule,
+    Rate,
+    add_supply_charge,
+    parse_schedule,
+    price_channel,
+    schedule_signature,
+)
+from custom_components.sapnmeterdata.series import day_start_utc
+
+ADELAIDE = ZoneInfo("Australia/Adelaide")
+HOUR = timedelta(hours=1)
+# A Tuesday, and the Saturday after it.
+TUESDAY = date(2026, 12, 8)
+SATURDAY = date(2026, 12, 12)
+
+
+def hours(start: datetime, kwh: list[float]) -> dict[datetime, float]:
+    """Return consecutive hours of energy from ``start``."""
+    return {start + n * HOUR: value for n, value in enumerate(kwh)}
+
+
+def utc_day(day: date, kwh: float = 1.0) -> dict[datetime, float]:
+    """Return a calendar day of UTC hours with equal energy."""
+    start = datetime(day.year, day.month, day.day, tzinfo=UTC)
+    return hours(start, [kwh] * 24)
+
+
+def total(costs: dict[datetime, float]) -> float:
+    return round(sum(costs.values()), 6)
+
+
+def test_flat_rate() -> None:
+    """A rate with no window covers every hour."""
+    schedule = CostSchedule((Rate("E1", "Flat", 30.0),))
+    costs = price_channel(schedule, "E1", utc_day(TUESDAY), UTC)
+    assert set(costs.values()) == {0.30}
+    assert total(costs) == pytest.approx(7.20)
+
+
+def test_peak_and_off_peak() -> None:
+    """The narrower peak window wins over an all-day rate."""
+    schedule = CostSchedule(
+        (
+            Rate("E1", "Off-peak", 20.0),
+            Rate("E1", "Peak", 50.0, start=16 * 60, end=21 * 60),
+        )
+    )
+    costs = price_channel(schedule, "E1", utc_day(TUESDAY), UTC)
+    assert total(costs) == pytest.approx(5 * 0.50 + 19 * 0.20)
+
+
+def test_shoulder_weekdays_and_weekends() -> None:
+    """Weekday-only rates leave weekends to the broader rate."""
+    schedule = CostSchedule(
+        (
+            Rate("E1", "Off-peak", 20.0),
+            Rate("E1", "Shoulder", 30.0, 7 * 60, 16 * 60, "weekdays"),
+            Rate("E1", "Peak", 50.0, 16 * 60, 21 * 60),
+        )
+    )
+    weekday = price_channel(schedule, "E1", utc_day(TUESDAY), UTC)
+    weekend = price_channel(schedule, "E1", utc_day(SATURDAY), UTC)
+    assert total(weekday) == pytest.approx(9 * 0.30 + 5 * 0.50 + 10 * 0.20)
+    assert total(weekend) == pytest.approx(5 * 0.50 + 19 * 0.20)
+
+
+def test_overnight_window() -> None:
+    """A window that ends before it starts runs overnight."""
+    schedule = CostSchedule(
+        (
+            Rate("E1", "Day", 40.0),
+            Rate("E1", "Night", 10.0, start=22 * 60, end=6 * 60),
+        )
+    )
+    costs = price_channel(schedule, "E1", utc_day(TUESDAY), UTC)
+    assert total(costs) == pytest.approx(8 * 0.10 + 16 * 0.40)
+
+
+def test_equally_narrow_rates_prefer_the_earlier() -> None:
+    """The first of two identical windows is used."""
+    schedule = CostSchedule((Rate("E1", "A", 10.0), Rate("E1", "B", 99.0)))
+    costs = price_channel(schedule, "E1", utc_day(TUESDAY), UTC)
+    assert set(costs.values()) == {0.10}
+
+
+def test_hour_straddling_a_window_edge_is_split() -> None:
+    """Adelaide is UTC+9:30 in June, so 06:00 UTC is 15:30 local."""
+    schedule = CostSchedule(
+        (
+            Rate("E1", "Off-peak", 20.0),
+            Rate("E1", "Peak", 60.0, start=16 * 60, end=21 * 60),
+        )
+    )
+    start = datetime(2026, 6, 9, 6, tzinfo=UTC)
+    costs = price_channel(schedule, "E1", {start: 2.0}, ADELAIDE)
+    assert costs[start] == pytest.approx(1.0 * 0.20 + 1.0 * 0.60)
+
+
+def test_limit_changes_the_price_within_a_day() -> None:
+    """The first kWh of the day earn one price and the rest another."""
+    schedule = CostSchedule((Rate("B1", "Feed-in", 8.0, limit=10.0, price_above=2.0),))
+    day = day_start_utc(TUESDAY)
+    costs = price_channel(schedule, "B1", hours(day, [1.0] * 24), UTC)
+    assert total(costs) == pytest.approx(10 * 0.08 + 14 * 0.02)
+
+
+def test_limit_applies_within_a_single_hour() -> None:
+    """An hour that crosses the limit is split."""
+    schedule = CostSchedule((Rate("B1", "Feed-in", 8.0, limit=1.0, price_above=2.0),))
+    start = day_start_utc(TUESDAY)
+    costs = price_channel(schedule, "B1", {start: 3.0}, UTC)
+    assert costs[start] == pytest.approx(0.08 + 2 * 0.02)
+
+
+def test_limit_resets_each_nem_day() -> None:
+    """The count starts again at midnight NEM time (14:00 UTC)."""
+    schedule = CostSchedule((Rate("B1", "Feed-in", 8.0, limit=2.0, price_above=1.0),))
+    start = day_start_utc(TUESDAY) + 22 * HOUR  # Last two hours of the day.
+    data = hours(start, [2.0, 0.0, 2.0, 0.0])  # Then the first of the next.
+    costs = price_channel(schedule, "B1", data, UTC)
+    assert costs[start] == pytest.approx(0.16)
+    assert costs[start + 2 * HOUR] == pytest.approx(0.16)
+
+
+def test_limit_counts_each_rate_separately() -> None:
+    """A rate's limit is used up only by the energy that rate prices."""
+    schedule = CostSchedule(
+        (
+            Rate("E1", "Off-peak", 20.0),
+            Rate("E1", "Peak", 50.0, 16 * 60, 21 * 60, limit=2.0, price_above=90.0),
+        )
+    )
+    costs = price_channel(schedule, "E1", utc_day(TUESDAY), UTC)
+    assert total(costs) == pytest.approx(19 * 0.20 + 2 * 0.50 + 3 * 0.90)
+
+
+def test_hours_without_a_rate_cost_nothing() -> None:
+    """Gaps in the schedule are not charged."""
+    schedule = CostSchedule((Rate("E1", "Peak", 50.0, 16 * 60, 21 * 60),))
+    costs = price_channel(schedule, "E1", utc_day(TUESDAY), UTC)
+    assert total(costs) == pytest.approx(5 * 0.50)
+
+
+def test_other_channels_are_not_priced() -> None:
+    """A channel with no rates produces no costs."""
+    schedule = CostSchedule((Rate("E1", "Flat", 30.0),))
+    assert price_channel(schedule, "E2", utc_day(TUESDAY), UTC) == {}
+
+
+def test_supply_charge_is_spread_over_the_day() -> None:
+    """Each hour with data carries a 24th of the daily charge."""
+    hours_with_data = list(utc_day(TUESDAY))
+    costs = add_supply_charge({}, hours_with_data, 1.2)
+    assert set(costs.values()) == {0.05}
+    existing = add_supply_charge({hours_with_data[0]: 0.30}, hours_with_data, 1.2)
+    assert existing[hours_with_data[0]] == pytest.approx(0.35)
+
+
+def test_parse_schedule() -> None:
+    """Saved options become rates, skipping any that cannot be read."""
+    schedule = parse_schedule(
+        {
+            "supply_charge": 1.1,
+            "rates": [
+                {
+                    "channel": "E1",
+                    "name": "Peak",
+                    "price": 50,
+                    "start": "16:00:00",
+                    "end": "21:00:00",
+                    "days": "weekdays",
+                },  # fmt: skip
+                {"channel": "B1", "price": 8, "limit": 10, "price_above": 2},
+                {"channel": "E1", "price": "not a number"},
+                {"name": "No channel", "price": 1},
+            ],
+        }
+    )
+    assert schedule is not None
+    assert schedule.supply_charge == 1.1
+    assert schedule.channels == {"E1", "B1"}
+    peak, feed_in = schedule.rates
+    assert (peak.start, peak.end, peak.days) == (16 * 60, 21 * 60, "weekdays")
+    assert (feed_in.limit, feed_in.price_above) == (10.0, 2.0)
+
+
+@pytest.mark.parametrize("raw", [None, {}, {"rates": []}, {"supply_charge": 0}])
+def test_empty_schedule_is_none(raw: dict | None) -> None:
+    """Nothing to charge means no schedule."""
+    assert parse_schedule(raw) is None
+
+
+def test_signature_changes_with_the_schedule() -> None:
+    """Any change to a rate or the charge gives a new signature."""
+    base = parse_schedule({"rates": [{"channel": "E1", "price": 30}]})
+    same = parse_schedule({"rates": [{"channel": "E1", "price": 30}]})
+    other = parse_schedule({"rates": [{"channel": "E1", "price": 31}]})
+    assert schedule_signature(base) == schedule_signature(same)
+    assert schedule_signature(base) != schedule_signature(other)
+    assert schedule_signature(base, "AUD") != schedule_signature(base, "USD")
+    assert schedule_signature(None) != schedule_signature(base)

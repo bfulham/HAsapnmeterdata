@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Cost schedules. For each meter, add rates for peak, shoulder, off-peak,
+  controlled load and solar feed-in, with time windows, weekday or weekend
+  pricing, a price that changes after a daily kWh limit, and a daily supply
+  charge. The integration writes cost statistics (compensation for solar) for
+  the Energy dashboard and rebuilds them when the schedule changes.
+
+### Changed
+
+- The options now open with a menu: Meters and channels, or Cost schedules.
+
 ## 1.0.2
 
 ### Added

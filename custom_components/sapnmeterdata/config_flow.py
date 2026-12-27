@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from copy import deepcopy
 from datetime import timedelta
 from typing import Any
 
@@ -15,6 +16,9 @@ from homeassistant.config_entries import (
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.selector import (
+    NumberSelector,
+    NumberSelectorConfig,
+    NumberSelectorMode,
     SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
@@ -22,22 +26,38 @@ from homeassistant.helpers.selector import (
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
+    TimeSelector,
 )
 from homeassistant.util import dt as dt_util
 
 from .channels import channel_settings
 from .const import (
+    CHANNEL_IGNORE,
     CHANNEL_TYPES,
     CONF_CHANNEL_NAME,
     CONF_CHANNEL_TYPE,
     CONF_CHANNELS,
+    CONF_COST_SCHEDULES,
     CONF_METER_NAMES,
     CONF_NMIS,
+    CONF_RATE_CHANNEL,
+    CONF_RATE_DAYS,
+    CONF_RATE_END,
+    CONF_RATE_LIMIT,
+    CONF_RATE_NAME,
+    CONF_RATE_PRICE,
+    CONF_RATE_PRICE_ABOVE,
+    CONF_RATE_START,
+    CONF_RATES,
+    CONF_SUPPLY_CHARGE,
     DISCOVERY_DAYS,
     DOMAIN,
     LOGGER,
+    RATE_DAYS,
+    RATE_DAYS_ALL,
 )
 from .coordinator import SAPNConfigEntry, portal_session
+from .cost import parse_minutes
 from .portal import (
     MeterAssignment,
     NEM12Error,
@@ -357,12 +377,51 @@ class SAPNConfigFlow(_MeterSteps, ConfigFlow, domain=DOMAIN):
         )
 
 
+CONF_METER = "meter"
+RATE_DAYS_SELECTOR = SelectSelector(
+    SelectSelectorConfig(
+        options=list(RATE_DAYS),
+        mode=SelectSelectorMode.DROPDOWN,
+        translation_key="rate_days",
+    )
+)
+TIME_FORMAT = "%H:%M"
+
+
+def _price_selector(unit: str) -> NumberSelector:
+    return NumberSelector(
+        NumberSelectorConfig(
+            min=-1000,
+            max=1000,
+            step="any",
+            mode=NumberSelectorMode.BOX,
+            unit_of_measurement=unit,
+        )
+    )
+
+
+def _clock(value: str) -> str:
+    minutes = parse_minutes(value)
+    return f"{minutes // 60 % 24:02d}:{minutes % 60:02d}"
+
+
 class SAPNOptionsFlow(_MeterSteps, OptionsFlow):
-    """Change the imported meters and channels."""
+    """Change the imported meters and channels, and each meter's costs."""
 
     config_entry: SAPNConfigEntry
+    _schedules: dict[str, dict[str, Any]]
+    _cost_nmi: str
 
     async def async_step_init(
+        self,
+        user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Choose what to change."""
+        return self.async_show_menu(
+            step_id="init", menu_options=["edit_meters", "cost"]
+        )
+
+    async def async_step_edit_meters(
         self,
         user_input: dict[str, Any] | None = None,
     ) -> ConfigFlowResult:
@@ -375,5 +434,273 @@ class SAPNOptionsFlow(_MeterSteps, OptionsFlow):
             return self.async_abort(reason=error)
         return await self.async_step_meters()
 
+    def _options(self) -> dict[str, Any]:
+        options = super()._options()
+        kept = {
+            nmi: schedule
+            for nmi, schedule in self.config_entry.options.get(
+                CONF_COST_SCHEDULES, {}
+            ).items()
+            if nmi in self._selected
+        }
+        if kept:
+            options[CONF_COST_SCHEDULES] = kept
+        return options
+
     def _async_finish(self) -> ConfigFlowResult:
         return self.async_create_entry(data=self._options())
+
+    # Cost schedules
+
+    def _meter_label_for(self, nmi: str) -> str:
+        name = self.config_entry.options.get(CONF_METER_NAMES, {}).get(nmi, nmi)
+        return nmi if name == nmi else f"{name} ({nmi})"
+
+    def _channel_names(self, nmi: str) -> dict[str, str]:
+        """Return ``{channel: name}`` for the meter's channels that are used."""
+        options = self.config_entry.options
+        channels = set(options.get(CONF_CHANNELS, {}).get(nmi, {})) or {
+            "E1",
+            "E2",
+            "B1",
+        }
+        names = {}
+        for channel in sorted(channels):
+            name, channel_type = channel_settings(options, nmi, channel)
+            if channel_type != CHANNEL_IGNORE:
+                names[channel] = name
+        return names
+
+    def _describe_rate(self, nmi: str, rate: Mapping[str, Any]) -> str:
+        channel = rate[CONF_RATE_CHANNEL]
+        label = self._channel_names(nmi).get(channel, channel)
+        start = _clock(rate.get(CONF_RATE_START, "00:00"))
+        end = _clock(rate.get(CONF_RATE_END, "00:00"))
+        when = "all day" if start == end else f"{start}-{end}"
+        days = rate.get(CONF_RATE_DAYS, RATE_DAYS_ALL)
+        text = f"{rate[CONF_RATE_NAME]} ({label}): {rate[CONF_RATE_PRICE]:g} c/kWh"
+        if rate.get(CONF_RATE_LIMIT):
+            text += (
+                f" up to {rate[CONF_RATE_LIMIT]:g} kWh a day, then "
+                f"{rate.get(CONF_RATE_PRICE_ABOVE, rate[CONF_RATE_PRICE]):g} c/kWh"
+            )
+        return f"{text}, {when}, {days}"
+
+    async def async_step_cost(
+        self,
+        user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Start editing cost schedules."""
+        self._schedules = deepcopy(
+            dict(self.config_entry.options.get(CONF_COST_SCHEDULES, {}))
+        )
+        return await self.async_step_cost_schedules()
+
+    async def async_step_cost_schedules(
+        self,
+        user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Choose the meter whose costs to edit."""
+        nmis = list(self.config_entry.options.get(CONF_NMIS, []))
+        if user_input is not None and user_input[CONF_METER] in nmis:
+            self._cost_nmi = user_input[CONF_METER]
+            return await self.async_step_cost_menu()
+        if len(nmis) == 1:
+            self._cost_nmi = nmis[0]
+            return await self.async_step_cost_menu()
+        return self.async_show_form(
+            step_id="cost_schedules",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_METER, default=nmis[0]): SelectSelector(
+                        SelectSelectorConfig(
+                            options=[
+                                SelectOptionDict(
+                                    value=nmi, label=self._meter_label_for(nmi)
+                                )
+                                for nmi in nmis
+                            ],
+                            mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    )
+                }
+            ),
+        )
+
+    async def async_step_cost_menu(
+        self,
+        user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Show a meter's rates and what can be done with them."""
+        nmi = self._cost_nmi
+        schedule = self._schedules.get(nmi, {})
+        rates = schedule.get(CONF_RATES, [])
+        menu = ["add_rate"]
+        if rates:
+            menu.append("remove_rate")
+        menu.append("supply_charge")
+        if len(self.config_entry.options.get(CONF_NMIS, [])) > 1:
+            menu.append("cost_schedules")
+        menu.append("cost_save")
+        lines = [f"- {self._describe_rate(nmi, rate)}" for rate in rates]
+        if supply := schedule.get(CONF_SUPPLY_CHARGE):
+            lines.append(f"- Supply charge: {supply:g} a day")
+        return self.async_show_menu(
+            step_id="cost_menu",
+            menu_options=menu,
+            description_placeholders={
+                "meter": self._meter_label_for(nmi),
+                "rates": "\n".join(lines) or "No rates yet.",
+            },
+        )
+
+    async def async_step_add_rate(
+        self,
+        user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Add a rate for one of the meter's channels."""
+        nmi = self._cost_nmi
+        errors: dict[str, str] = {}
+        channels = self._channel_names(nmi)
+        if user_input is not None:
+            limit = user_input.get(CONF_RATE_LIMIT) or None
+            above = user_input.get(CONF_RATE_PRICE_ABOVE)
+            if limit and above is None:
+                errors["base"] = "limit_needs_price"
+            else:
+                rate: dict[str, Any] = {
+                    CONF_RATE_NAME: user_input[CONF_RATE_NAME].strip(),
+                    CONF_RATE_CHANNEL: user_input[CONF_RATE_CHANNEL],
+                    CONF_RATE_PRICE: user_input[CONF_RATE_PRICE],
+                    CONF_RATE_START: user_input[CONF_RATE_START],
+                    CONF_RATE_END: user_input[CONF_RATE_END],
+                    CONF_RATE_DAYS: user_input[CONF_RATE_DAYS],
+                }
+                if limit:
+                    rate[CONF_RATE_LIMIT] = limit
+                    rate[CONF_RATE_PRICE_ABOVE] = above
+                self._schedules.setdefault(nmi, {}).setdefault(CONF_RATES, []).append(
+                    rate
+                )
+                return await self.async_step_cost_menu()
+
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_RATE_NAME): TextSelector(),
+                vol.Required(CONF_RATE_CHANNEL, default=next(iter(channels))): (
+                    SelectSelector(
+                        SelectSelectorConfig(
+                            options=[
+                                SelectOptionDict(
+                                    value=channel, label=f"{channel} ({name})"
+                                )
+                                for channel, name in channels.items()
+                            ],
+                            mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    )
+                ),
+                vol.Required(CONF_RATE_PRICE): _price_selector("c/kWh"),
+                vol.Required(CONF_RATE_START, default="00:00:00"): TimeSelector(),
+                vol.Required(CONF_RATE_END, default="00:00:00"): TimeSelector(),
+                vol.Required(CONF_RATE_DAYS, default=RATE_DAYS_ALL): (
+                    RATE_DAYS_SELECTOR
+                ),
+                vol.Optional(CONF_RATE_LIMIT): NumberSelector(
+                    NumberSelectorConfig(
+                        min=0,
+                        max=10000,
+                        step="any",
+                        mode=NumberSelectorMode.BOX,
+                        unit_of_measurement="kWh",
+                    )
+                ),
+                vol.Optional(CONF_RATE_PRICE_ABOVE): _price_selector("c/kWh"),
+            }
+        )
+        return self.async_show_form(
+            step_id="add_rate",
+            data_schema=self.add_suggested_values_to_schema(schema, user_input),
+            errors=errors,
+            description_placeholders={"meter": self._meter_label_for(nmi)},
+        )
+
+    async def async_step_remove_rate(
+        self,
+        user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Remove rates from the meter."""
+        nmi = self._cost_nmi
+        rates = self._schedules.get(nmi, {}).get(CONF_RATES, [])
+        if user_input is not None:
+            remove = {int(index) for index in user_input["rates"]}
+            self._schedules[nmi][CONF_RATES] = [
+                rate for index, rate in enumerate(rates) if index not in remove
+            ]
+            return await self.async_step_cost_menu()
+        return self.async_show_form(
+            step_id="remove_rate",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("rates"): SelectSelector(
+                        SelectSelectorConfig(
+                            options=[
+                                SelectOptionDict(
+                                    value=str(index),
+                                    label=self._describe_rate(nmi, rate),
+                                )
+                                for index, rate in enumerate(rates)
+                            ],
+                            multiple=True,
+                            mode=SelectSelectorMode.LIST,
+                        )
+                    )
+                }
+            ),
+        )
+
+    async def async_step_supply_charge(
+        self,
+        user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Set the daily supply charge."""
+        nmi = self._cost_nmi
+        if user_input is not None:
+            self._schedules.setdefault(nmi, {})[CONF_SUPPLY_CHARGE] = user_input[
+                CONF_SUPPLY_CHARGE
+            ]
+            return await self.async_step_cost_menu()
+        current = self._schedules.get(nmi, {}).get(CONF_SUPPLY_CHARGE, 0)
+        return self.async_show_form(
+            step_id="supply_charge",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_SUPPLY_CHARGE, default=current): NumberSelector(
+                        NumberSelectorConfig(
+                            min=0,
+                            max=1000,
+                            step="any",
+                            mode=NumberSelectorMode.BOX,
+                        )
+                    )
+                }
+            ),
+            description_placeholders={"meter": self._meter_label_for(nmi)},
+        )
+
+    async def async_step_cost_save(
+        self,
+        user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Save every meter's cost schedule."""
+        options = dict(self.config_entry.options)
+        schedules = {
+            nmi: schedule
+            for nmi, schedule in self._schedules.items()
+            if schedule.get(CONF_RATES) or schedule.get(CONF_SUPPLY_CHARGE)
+        }
+        if schedules:
+            options[CONF_COST_SCHEDULES] = schedules
+        else:
+            options.pop(CONF_COST_SCHEDULES, None)
+        return self.async_create_entry(data=options)

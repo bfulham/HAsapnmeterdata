@@ -81,6 +81,35 @@ async def _async_rows(
     return list(result.get(stat_id, []))
 
 
+async def async_hourly_states(
+    hass: HomeAssistant,
+    stat_id: str,
+    start: datetime,
+    end: datetime | None,
+) -> dict[datetime, float]:
+    """Return the stored hourly ``state`` of a statistic, keyed by UTC hour."""
+    rows = await _async_rows(hass, stat_id, start, end)
+    return {_row_start(row): float(row.get("state") or 0.0) for row in rows}
+
+
+def cost_statistic_id(nmi: str, channel: str, kind: str) -> str:
+    """Return the statistic ID of a channel's ``cost`` or ``compensation``."""
+    return statistic_id(nmi, f"{channel}_{kind}")
+
+
+def cost_metadata(stat_id: str, name: str, currency: str) -> StatisticMetaData:
+    """Return metadata for an hourly cost statistic with a running sum."""
+    return {
+        "has_sum": True,
+        "mean_type": StatisticMeanType.NONE,
+        "name": name,
+        "source": DOMAIN,
+        "statistic_id": stat_id,
+        "unit_class": None,
+        "unit_of_measurement": currency,
+    }
+
+
 async def _async_write(
     hass: HomeAssistant,
     metadata: StatisticMetaData,

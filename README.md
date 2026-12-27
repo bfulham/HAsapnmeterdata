@@ -59,6 +59,43 @@ In **Settings → Dashboards → Energy**, add each consumption channel under
 *Grid consumption* and each export channel under *Return to grid*. They are
 listed by name, for example *SAPN Home General* and *SAPN Home Solar*.
 
+### Cost schedules
+
+To see what your energy costs in the Energy dashboard, give a meter a cost
+schedule: **Settings → Devices & services → SA Power Networks Meter Data →
+Configure → Cost schedules**.
+
+Add one **rate** for each price on your plan, for example peak, shoulder,
+off-peak, controlled load and solar feed-in:
+
+- **Channel**: which channel the price applies to. Controlled load is
+  usually its own channel (such as E2), and solar export is a return channel
+  (such as B1), which earns the price instead of costing it.
+- **Price** in cents per kWh, as shown on your bill.
+- **From / Until** and **Days**: when the rate applies, in Home Assistant's
+  time zone. Leave both times at 00:00 for all day. A window may cross
+  midnight. Where rates overlap, the one covering the fewest hours of the
+  week applies, so an all-day off-peak rate fills the gaps around peak and
+  shoulder rates.
+- **Daily limit and price above the limit** (optional): for plans that change
+  the price after some kWh in a day, such as a feed-in tariff paying more for
+  the first 5 kWh. The count restarts each day at midnight NEM time.
+
+You can also set a **daily supply charge**, added to the first consumption
+channel's cost.
+
+The integration then writes a cost statistic for each priced channel (and a
+compensation statistic for return channels), such as
+`sapnmeterdata:<nmi>_e1_cost`. In the Energy dashboard, choose
+**Use an entity tracking the total costs** for the grid source and pick the
+statistic. Changing a schedule rebuilds the whole history.
+
+Energy is imported per hour, so an hour that straddles a window edge (for
+example when your rates change at 16:00 and Adelaide is at UTC+9:30) is split
+by the minutes either side, assuming even use within the hour. Costs are
+estimates and will not match a bill exactly, since they leave out
+concessions, discounts, GST rounding and any other charges.
+
 ## How syncing works
 
 - SAPN publishes each day at 3:00 am Adelaide time. The integration syncs

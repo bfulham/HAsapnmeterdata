@@ -13,6 +13,24 @@ CONF_CHANNELS = "channels"
 CONF_CHANNEL_NAME = "name"
 CONF_CHANNEL_TYPE = "type"
 
+# Cost schedules: ``{nmi: {supply_charge, rates: [{channel, name, price, ...}]}}``
+CONF_COST_SCHEDULES = "cost_schedules"
+CONF_SUPPLY_CHARGE = "supply_charge"
+CONF_RATES = "rates"
+CONF_RATE_CHANNEL = "channel"
+CONF_RATE_NAME = "name"
+CONF_RATE_PRICE = "price"
+CONF_RATE_START = "start"
+CONF_RATE_END = "end"
+CONF_RATE_DAYS = "days"
+CONF_RATE_LIMIT = "limit"
+CONF_RATE_PRICE_ABOVE = "price_above"
+
+RATE_DAYS_ALL = "all"
+RATE_DAYS_WEEKDAYS = "weekdays"
+RATE_DAYS_WEEKENDS = "weekends"
+RATE_DAYS = (RATE_DAYS_ALL, RATE_DAYS_WEEKDAYS, RATE_DAYS_WEEKENDS)
+
 CHANNEL_CONSUMPTION = "consumption"
 CHANNEL_RETURN = "return"
 CHANNEL_IGNORE = "ignore"

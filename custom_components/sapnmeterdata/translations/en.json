@@ -63,6 +63,7 @@
         "description": "Rates for {meter}:\n\n{rates}\n\nCost statistics for the Energy dashboard are rebuilt from the energy already imported when you save.",
         "menu_options": {
           "add_rate": "Add a rate",
+          "edit_rate": "Edit a rate",
           "remove_rate": "Remove rates",
           "supply_charge": "Set the daily supply charge",
           "cost_schedules": "Choose another meter",
@@ -88,6 +89,31 @@
           "price_above": "Required with a daily limit."
         }
       },
+      "edit_rate": {
+        "title": "Edit a rate",
+        "data": {
+          "rate": "Rate to edit"
+        }
+      },
+      "edit_rate_details": {
+        "title": "Edit a rate",
+        "description": "Change this price for {meter}. Add one rate for each peak, shoulder, off-peak, controlled load or solar feed-in price. Where times overlap, the rate covering the fewest hours of the week applies. Times are in Home Assistant's time zone; leave From and Until at 00:00 for all day.",
+        "data": {
+          "name": "Rate name",
+          "channel": "Channel",
+          "price": "Price (c/kWh)",
+          "start": "From",
+          "end": "Until",
+          "days": "Days",
+          "limit": "Daily limit (kWh)",
+          "price_above": "Price above the limit (c/kWh)"
+        },
+        "data_description": {
+          "price": "What each kWh costs, or for a solar channel what each kWh earns.",
+          "limit": "Optional. The price changes once this many kWh have been used in a day.",
+          "price_above": "Required with a daily limit."
+        }
+      },
       "remove_rate": {
         "title": "Remove rates",
         "data": {
@@ -96,9 +122,9 @@
       },
       "supply_charge": {
         "title": "Daily supply charge",
-        "description": "The charge per day for {meter}, in your currency, as on your bill. It is added to the cost of the first consumption channel.",
+        "description": "The charge per day for {meter}, in dollars, as on your bill (for example 1.05, not 105 cents). It is added to the cost of the first consumption channel.",
         "data": {
-          "supply_charge": "Supply charge per day"
+          "supply_charge": "Supply charge per day ($)"
         }
       },
       "meters": {

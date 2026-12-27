@@ -81,8 +81,9 @@ off-peak, controlled load and solar feed-in:
   the price after some kWh in a day, such as a feed-in tariff paying more for
   the first 5 kWh. The count restarts each day at midnight NEM time.
 
-You can also set a **daily supply charge**, added to the first consumption
-channel's cost.
+You can also set a **daily supply charge** in dollars (for example 1.05, not
+105 cents), added to the first consumption channel's cost. Rates can be
+edited or removed later from the same menu.
 
 The integration then writes a cost statistic for each priced channel (and a
 compensation statistic for return channels), such as

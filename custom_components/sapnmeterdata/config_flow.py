@@ -411,6 +411,7 @@ class SAPNOptionsFlow(_MeterSteps, OptionsFlow):
     config_entry: SAPNConfigEntry
     _schedules: dict[str, dict[str, Any]]
     _cost_nmi: str
+    _edit_index: int | None = None
 
     async def async_step_init(
         self,
@@ -533,18 +534,19 @@ class SAPNOptionsFlow(_MeterSteps, OptionsFlow):
     ) -> ConfigFlowResult:
         """Show a meter's rates and what can be done with them."""
         nmi = self._cost_nmi
+        self._edit_index = None
         schedule = self._schedules.get(nmi, {})
         rates = schedule.get(CONF_RATES, [])
         menu = ["add_rate"]
         if rates:
-            menu.append("remove_rate")
+            menu.extend(["edit_rate", "remove_rate"])
         menu.append("supply_charge")
         if len(self.config_entry.options.get(CONF_NMIS, [])) > 1:
             menu.append("cost_schedules")
         menu.append("cost_save")
         lines = [f"- {self._describe_rate(nmi, rate)}" for rate in rates]
         if supply := schedule.get(CONF_SUPPLY_CHARGE):
-            lines.append(f"- Supply charge: {supply:g} a day")
+            lines.append(f"- Supply charge: ${supply:g} a day")
         return self.async_show_menu(
             step_id="cost_menu",
             menu_options=menu,
@@ -579,9 +581,11 @@ class SAPNOptionsFlow(_MeterSteps, OptionsFlow):
                 if limit:
                     rate[CONF_RATE_LIMIT] = limit
                     rate[CONF_RATE_PRICE_ABOVE] = above
-                self._schedules.setdefault(nmi, {}).setdefault(CONF_RATES, []).append(
-                    rate
-                )
+                rates = self._schedules.setdefault(nmi, {}).setdefault(CONF_RATES, [])
+                if self._edit_index is None:
+                    rates.append(rate)
+                else:
+                    rates[self._edit_index] = rate
                 return await self.async_step_cost_menu()
 
         schema = vol.Schema(
@@ -618,12 +622,52 @@ class SAPNOptionsFlow(_MeterSteps, OptionsFlow):
                 vol.Optional(CONF_RATE_PRICE_ABOVE): _price_selector("c/kWh"),
             }
         )
+        editing = self._edit_index is not None
+        if user_input is None and editing:
+            user_input = self._schedules[nmi][CONF_RATES][self._edit_index]
         return self.async_show_form(
-            step_id="add_rate",
+            step_id="edit_rate_details" if editing else "add_rate",
             data_schema=self.add_suggested_values_to_schema(schema, user_input),
             errors=errors,
             description_placeholders={"meter": self._meter_label_for(nmi)},
         )
+
+    async def async_step_edit_rate(
+        self,
+        user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Choose a rate to change."""
+        nmi = self._cost_nmi
+        rates = self._schedules.get(nmi, {}).get(CONF_RATES, [])
+        if user_input is not None and int(user_input["rate"]) < len(rates):
+            self._edit_index = int(user_input["rate"])
+            return await self.async_step_add_rate()
+        return self.async_show_form(
+            step_id="edit_rate",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("rate"): SelectSelector(
+                        SelectSelectorConfig(
+                            options=[
+                                SelectOptionDict(
+                                    value=str(index),
+                                    label=self._describe_rate(nmi, rate),
+                                )
+                                for index, rate in enumerate(rates)
+                            ],
+                            mode=SelectSelectorMode.LIST,
+                        )
+                    )
+                }
+            ),
+        )
+
+    async def async_step_edit_rate_details(
+        self,
+        user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Change the chosen rate."""
+        return await self.async_step_add_rate(user_input)
 
     async def async_step_remove_rate(
         self,

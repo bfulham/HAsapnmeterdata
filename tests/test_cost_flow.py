@@ -124,6 +124,63 @@ async def test_limit_needs_a_price_above(hass: HomeAssistant) -> None:
     assert result["step_id"] == "cost_menu"
 
 
+async def test_edit_a_rate(hass: HomeAssistant) -> None:
+    """A rate is changed in place, keeping its position and other rates."""
+    other = {**PEAK, "name": "Off-peak", "price": 22.0, "days": "all"}
+    entry = make_entry(
+        hass,
+        {**OPTIONS, CONF_COST_SCHEDULES: {NMI: {"rates": [{**PEAK}, other]}}},
+    )
+    result = await go(hass, await open_cost_menu(hass, entry), "edit_rate")
+    assert result["step_id"] == "edit_rate"
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"rate": "0"}
+    )
+    assert result["step_id"] == "edit_rate_details"
+    defaults = {
+        str(key): key.description["suggested_value"]
+        for key in result["data_schema"].schema
+        if key.description
+    }
+    assert defaults["name"] == "Peak"
+    assert defaults["price"] == 55.0
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {**PEAK, "price": 60.0, "limit": 4.0, "price_above": 70.0}
+    )
+    assert result["step_id"] == "cost_menu"
+    result = await go(hass, result, "cost_save")
+
+    rates = entry.options[CONF_COST_SCHEDULES][NMI]["rates"]
+    assert [rate["name"] for rate in rates] == ["Peak", "Off-peak"]
+    assert (rates[0]["price"], rates[0]["limit"], rates[0]["price_above"]) == (
+        60.0,
+        4.0,
+        70.0,
+    )
+    assert rates[1] == other
+
+
+async def test_adding_after_editing_adds(hass: HomeAssistant) -> None:
+    """Adding a rate after an edit does not overwrite the edited one."""
+    entry = make_entry(
+        hass, {**OPTIONS, CONF_COST_SCHEDULES: {NMI: {"rates": [{**PEAK}]}}}
+    )
+    result = await go(hass, await open_cost_menu(hass, entry), "edit_rate")
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"rate": "0"}
+    )
+    result = await hass.config_entries.options.async_configure(result["flow_id"], PEAK)
+    result = await go(hass, result, "add_rate")
+    assert result["step_id"] == "add_rate"
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {**PEAK, "name": "Second"}
+    )
+    result = await go(hass, result, "cost_save")
+    names = [r["name"] for r in entry.options[CONF_COST_SCHEDULES][NMI]["rates"]]
+    assert names == ["Peak", "Second"]
+
+
 async def test_remove_a_rate(hass: HomeAssistant) -> None:
     """Chosen rates are removed, and an empty schedule is not kept."""
     entry = make_entry(

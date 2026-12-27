@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Rates in a cost schedule can be edited.
+
+### Changed
+
+- The supply charge is labelled as dollars per day.
+
 ## 1.2.0
 
 ### Added

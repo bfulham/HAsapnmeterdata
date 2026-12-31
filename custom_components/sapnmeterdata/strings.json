@@ -66,6 +66,12 @@
           "edit_rate": "Edit a rate",
           "remove_rate": "Remove rates",
           "supply_charge": "Set the daily supply charge",
+          "add_charge": "Add another fixed charge",
+          "remove_charge": "Remove fixed charges",
+          "add_demand": "Add a demand charge",
+          "remove_demand": "Remove demand charges",
+          "cost_settings": "GST and power factor",
+          "import_rates": "Import from a file",
           "cost_schedules": "Choose another meter",
           "cost_save": "Save the cost schedule"
         }
@@ -114,6 +120,64 @@
           "price_above": "Required with a daily limit."
         }
       },
+      "add_charge": {
+        "title": "Add a fixed charge",
+        "description": "A fixed charge for {meter}, such as an access, metering or regulated charge. It is added to the cost of the first consumption channel.",
+        "data": {
+          "name": "Charge name",
+          "amount": "Amount ($)",
+          "period": "Charged"
+        },
+        "data_description": {
+          "amount": "In dollars, as on your bill, for example 3.45 and not 345 cents."
+        }
+      },
+      "remove_charge": {
+        "title": "Remove fixed charges",
+        "data": {
+          "items": "Charges to remove"
+        }
+      },
+      "add_demand": {
+        "title": "Add a demand charge",
+        "description": "A charge on the highest demand for {meter}, in dollars per kVA each month. Demand is the highest hourly use inside the times you give, converted to kVA with the power factor. It is added to the cost of the first consumption channel.",
+        "data": {
+          "name": "Charge name",
+          "price": "Price ($/kVA a month)",
+          "start": "From",
+          "end": "Until",
+          "days": "Days",
+          "basis": "Highest demand taken from"
+        },
+        "data_description": {
+          "basis": "A yearly charge uses the highest demand in the last twelve months."
+        }
+      },
+      "remove_demand": {
+        "title": "Remove demand charges",
+        "data": {
+          "items": "Charges to remove"
+        }
+      },
+      "cost_settings": {
+        "title": "GST and power factor",
+        "description": "Settings for {meter}.",
+        "data": {
+          "gst": "Add GST to charges",
+          "power_factor": "Power factor"
+        },
+        "data_description": {
+          "gst": "Adds 10% to costs but not to feed-in credits. Leave it off if you enter prices with GST included.",
+          "power_factor": "Between 0.1 and 1. Used to turn kW into kVA for demand charges. Leave empty for 1."
+        }
+      },
+      "import_rates": {
+        "title": "Import a cost schedule",
+        "description": "Paste a cost schedule file for {meter}. It replaces this meter's rates, charges and settings.",
+        "data": {
+          "schedule": "Schedule file"
+        }
+      },
       "remove_rate": {
         "title": "Remove rates",
         "data": {
@@ -141,6 +205,7 @@
     },
     "error": {
       "limit_needs_price": "Enter the price above the limit, or clear the limit.",
+      "import_failed": "The file could not be imported: {problem}",
       "no_meters_selected": "Select at least one meter.",
       "invalid_auth": "SAPN rejected the email address or password.",
       "cannot_connect": "Could not reach the SAPN portal. Try again later.",
@@ -158,6 +223,18 @@
     }
   },
   "selector": {
+    "charge_period": {
+      "options": {
+        "day": "Every day",
+        "month": "Every month"
+      }
+    },
+    "demand_basis": {
+      "options": {
+        "month": "Each month",
+        "year": "The last twelve months"
+      }
+    },
     "rate_days": {
       "options": {
         "all": "Every day",

@@ -26,6 +26,24 @@ CONF_RATE_DAYS = "days"
 CONF_RATE_LIMIT = "limit"
 CONF_RATE_PRICE_ABOVE = "price_above"
 
+# Other charges, demand charges and settings of a cost schedule.
+CONF_CHARGES = "charges"
+CONF_CHARGE_NAME = "name"
+CONF_CHARGE_AMOUNT = "amount"
+CONF_CHARGE_PERIOD = "period"
+CHARGE_PERIOD_DAY = "day"
+CHARGE_PERIOD_MONTH = "month"
+CHARGE_PERIODS = (CHARGE_PERIOD_DAY, CHARGE_PERIOD_MONTH)
+CONF_DEMAND = "demand"
+CONF_DEMAND_PRICE = "price"
+CONF_DEMAND_BASIS = "basis"
+DEMAND_BASIS_MONTH = "month"
+DEMAND_BASIS_YEAR = "year"
+DEMAND_BASES = (DEMAND_BASIS_MONTH, DEMAND_BASIS_YEAR)
+CONF_GST = "gst"
+CONF_POWER_FACTOR = "power_factor"
+GST_RATE = 0.10
+
 RATE_DAYS_ALL = "all"
 RATE_DAYS_WEEKDAYS = "weekdays"
 RATE_DAYS_WEEKENDS = "weekends"

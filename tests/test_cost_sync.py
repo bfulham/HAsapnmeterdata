@@ -137,3 +137,40 @@ async def test_no_schedule_writes_no_costs(
     portal.add(NMI, "E1", FIRST, LATEST)
     await async_setup(hass)
     assert await async_rows(hass, E1_COST) == []
+
+
+async def test_other_charges_and_gst(hass: HomeAssistant, portal: FakePortal) -> None:
+    """Fixed charges join the consumption cost, and GST skips feed-in credits."""
+    portal.add(NMI, "E1", FIRST, LATEST, kwh=0.01)  # 0.12 kWh an hour
+    portal.add(NMI, "B1", FIRST, LATEST, kwh=0.02)  # 0.24 kWh an hour
+    await async_setup(
+        hass,
+        options(
+            {
+                "supply_charge": 1.2,
+                "charges": [{"name": "Access", "amount": 2.4, "period": "day"}],
+                "gst": True,
+                "rates": [flat("E1", 30.0), flat("B1", 8.0)],
+            }
+        ),
+    )
+
+    cost = await async_rows(hass, E1_COST)
+    expected = (0.12 * 0.30 + 1.2 / 24 + 2.4 / 24) * 1.1
+    assert {round(state, 6) for _, state, _ in cost} == {round(expected, 6)}
+    compensation = await async_rows(hass, B1_COMPENSATION)
+    assert {round(state, 6) for _, state, _ in compensation} == {round(0.24 * 0.08, 6)}
+
+
+async def test_demand_charge_is_charged_once_a_month(
+    hass: HomeAssistant, portal: FakePortal
+) -> None:
+    """A flat load costs its demand once for every month it spans."""
+    portal.add(NMI, "E1", FIRST, LATEST, kwh=0.01)  # a steady 0.12 kW
+    await async_setup(hass, options({"demand": [{"name": "Capacity", "price": 10.0}]}))
+
+    rows = await async_rows(hass, E1_COST)
+    assert len(rows) == 100 * 24
+    months = {(start.year, start.month) for start, _, _ in rows}
+    # Each month contributes 0.12 kW x $10, so the running total ends there.
+    assert rows[-1][2] == pytest.approx(0.12 * 10.0 * len(months), abs=0.05)

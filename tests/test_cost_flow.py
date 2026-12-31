@@ -238,3 +238,117 @@ async def test_editing_meters_keeps_schedules(
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options[CONF_COST_SCHEDULES] == {NMI: schedules[NMI]}
+
+
+async def test_add_and_remove_charges_and_demand(hass: HomeAssistant) -> None:
+    """Fixed charges, demand charges and settings are saved and removable."""
+    entry = make_entry(hass)
+    result = await open_cost_menu(hass, entry)
+    assert "remove_charge" not in result["menu_options"]
+    assert "remove_demand" not in result["menu_options"]
+
+    result = await go(hass, result, "add_charge")
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"name": "Metering", "amount": 3.0, "period": "month"}
+    )
+    result = await go(hass, result, "add_charge")
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"name": "Access", "amount": 1.0, "period": "day"}
+    )
+    result = await go(hass, result, "add_demand")
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {
+            "name": "Capacity",
+            "price": 1.5,
+            "start": "16:00:00",
+            "end": "21:00:00",
+            "days": "weekdays",
+            "basis": "month",
+        },
+    )
+    result = await go(hass, result, "cost_settings")
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"gst": True, "power_factor": 0.9}
+    )
+    lines = result["description_placeholders"]["rates"]
+    assert "Metering: $3 a month" in lines
+    assert "Access: $1 a day" in lines
+    assert "Capacity: $1.5/kVA a month on the monthly peak, 16:00-21:00" in lines
+    assert "GST is added" in lines
+    assert "Power factor 0.9" in lines
+
+    result = await go(hass, result, "remove_charge")
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"items": ["0"]}
+    )
+    result = await go(hass, result, "cost_save")
+
+    schedule = entry.options[CONF_COST_SCHEDULES][NMI]
+    assert [charge["name"] for charge in schedule["charges"]] == ["Access"]
+    assert schedule["demand"][0]["price"] == 1.5
+    assert schedule["gst"] is True
+    assert schedule["power_factor"] == 0.9
+
+
+async def test_only_demand_is_enough_to_save(hass: HomeAssistant) -> None:
+    """A schedule with nothing but a charge is kept."""
+    entry = make_entry(hass)
+    result = await go(hass, await open_cost_menu(hass, entry), "add_charge")
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"name": "Access", "amount": 1.0, "period": "day"}
+    )
+    await go(hass, result, "cost_save")
+    assert entry.options[CONF_COST_SCHEDULES][NMI]["charges"][0]["name"] == "Access"
+
+
+IMPORT_FILE = """
+{
+  "supply_charge": 1.0,
+  "rates": [
+    {"name": "Peak", "channel": "E1", "price": 40, "start": "16:00", "end": "21:00"},
+    {"name": "Off-peak", "channel": "E1", "price": 20}
+  ],
+  "charges": [{"name": "Access", "amount": 2.0}]
+}
+"""
+
+
+async def test_import_replaces_the_schedule(hass: HomeAssistant) -> None:
+    """Pasting a file replaces what the meter had, and shows what was read."""
+    entry = make_entry(
+        hass,
+        {**OPTIONS, CONF_COST_SCHEDULES: {NMI: {"rates": [{**PEAK}], "gst": True}}},
+    )
+    result = await go(hass, await open_cost_menu(hass, entry), "import_rates")
+    assert result["step_id"] == "import_rates"
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"schedule": "nonsense"}
+    )
+    assert result["errors"] == {"base": "import_failed"}
+    assert "not valid JSON" in result["description_placeholders"]["problem"]
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"schedule": IMPORT_FILE}
+    )
+    assert result["step_id"] == "cost_menu"
+    assert "Off-peak (General): 20 c/kWh" in result["description_placeholders"]["rates"]
+    result = await go(hass, result, "cost_save")
+
+    schedule = entry.options[CONF_COST_SCHEDULES][NMI]
+    assert [rate["name"] for rate in schedule["rates"]] == ["Peak", "Off-peak"]
+    assert schedule["supply_charge"] == 1.0
+    assert schedule["charges"] == [{"name": "Access", "amount": 2.0, "period": "day"}]
+    assert "gst" not in schedule
+
+
+async def test_import_for_another_meter_is_refused(hass: HomeAssistant) -> None:
+    """A file naming a different meter is not imported."""
+    entry = make_entry(hass)
+    result = await go(hass, await open_cost_menu(hass, entry), "import_rates")
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"schedule": '{"meter": "999", "supply_charge": 1}'}
+    )
+    assert result["errors"] == {"base": "import_failed"}
+    assert "meter 999" in result["description_placeholders"]["problem"]

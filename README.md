@@ -81,9 +81,53 @@ off-peak, controlled load and solar feed-in:
   the price after some kWh in a day, such as a feed-in tariff paying more for
   the first 5 kWh. The count restarts each day at midnight NEM time.
 
-You can also set a **daily supply charge** in dollars (for example 1.05, not
-105 cents), added to the first consumption channel's cost. Rates can be
-edited or removed later from the same menu.
+Rates can be edited or removed later from the same menu. A schedule can also
+hold the rest of a bill, all added to the first consumption channel's cost:
+
+- A **daily supply charge** and any number of other **fixed charges**
+  (access, metering, regulated and so on), each per day or per month. Enter
+  dollars as on your bill, for example 1.05, not 105 cents.
+- **Demand charges** in dollars per kVA each month. The demand is the highest
+  hourly use inside the charge's times, divided by the **power factor** (set
+  under GST and power factor) to estimate kVA, and each month's charge is
+  spread over that month's hours. A yearly charge uses the highest demand in
+  the last twelve months. Hourly energy stands in for demand, so a short
+  spike can be missed and the result is an estimate.
+- **GST**: switch it on to add 10% to costs (not to feed-in credits) if you
+  enter prices without GST.
+- Charges that apply per kWh at set times, such as network, loss-factor,
+  regulated and environmental charges, are best added into the matching
+  peak and off-peak rates, since they are the same price per kWh.
+
+#### Importing a schedule
+
+**Import from a file** in the same menu replaces the meter's schedule with one
+you paste in. The file is JSON; only each rate's `name`, `channel` and `price`
+are required:
+
+```json
+{
+  "supply_charge": 1.05,
+  "gst": true,
+  "power_factor": 0.95,
+  "rates": [
+    {"name": "Peak", "channel": "E1", "price": 40.5, "start": "16:00",
+     "end": "21:00", "days": "weekdays"},
+    {"name": "Off-peak", "channel": "E1", "price": 22.0},
+    {"name": "Feed-in", "channel": "B1", "price": 6.0, "limit": 5,
+     "price_above": 2.0}
+  ],
+  "charges": [{"name": "Metering", "amount": 3.5, "period": "month"}],
+  "demand": [{"name": "Capacity", "price": 1.9, "start": "16:00",
+              "end": "21:00", "days": "weekdays", "basis": "month"}]
+}
+```
+
+`days` is `all`, `weekdays` or `weekends`; a charge's `period` is `day` or
+`month`; a demand `basis` is `month` or `year`; prices are c/kWh and charges
+are dollars. A `meter` (NMI) is optional, and if given it must match the
+meter being edited. Pasting a bill into Claude and asking for this file is a
+quick way to make one.
 
 The integration then writes a cost statistic for each priced channel (and a
 compensation statistic for return channels), such as
@@ -95,7 +139,7 @@ Energy is imported per hour, so an hour that straddles a window edge (for
 example when your rates change at 16:00 and Adelaide is at UTC+9:30) is split
 by the minutes either side, assuming even use within the hour. Costs are
 estimates and will not match a bill exactly, since they leave out
-concessions, discounts, GST rounding and any other charges.
+concessions, discounts, rounding and any charge that is not in the schedule.
 
 ## How syncing works
 

@@ -62,7 +62,10 @@ from .const import (
 )
 from .cost import (
     CostSchedule,
-    add_supply_charge,
+    add_costs,
+    add_fixed_charges,
+    apply_gst,
+    demand_costs,
     parse_schedule,
     price_channel,
     schedule_signature,
@@ -187,15 +190,23 @@ def _newest_day(data: ChannelDays) -> date | None:
 def _price_channels(
     schedule: CostSchedule,
     energy: Mapping[str, Mapping[datetime, float]],
-    supply_channel: str | None,
+    fixed_channel: str | None,
+    returns: set[str],
     tz: tzinfo,
 ) -> dict[str, dict[datetime, float]]:
-    """Return each channel's hourly costs, with the supply charge added."""
+    """Return each channel's hourly costs.
+
+    The fixed and demand charges are added to ``fixed_channel``, and GST to
+    every channel except the ``returns`` (feed-in credits carry none).
+    """
     costs: dict[str, dict[datetime, float]] = {}
     for channel, hours in energy.items():
         priced = price_channel(schedule, channel, hours, tz)
-        if channel == supply_channel:
-            priced = add_supply_charge(priced, hours, schedule.supply_charge)
+        if channel == fixed_channel:
+            priced = add_fixed_charges(priced, hours, schedule)
+            priced = add_costs(priced, demand_costs(schedule, hours, tz))
+        if schedule.gst and channel not in returns:
+            priced = apply_gst(priced)
         costs[channel] = priced
     return costs
 
@@ -502,7 +513,7 @@ class SAPNCoordinator(DataUpdateCoordinator[SyncStatus]):
     ) -> tuple[dict[str, tuple[str, str]], str | None]:
         """Return ``{channel: (kind, name)}`` to price, and the supply charge's.
 
-        The daily supply charge is added to the first consumption channel.
+        The fixed and demand charges are added to the first consumption channel.
         """
         options = self.config_entry.options
         enabled = enabled_channels(options, nmi, self._known_channels(nmi))
@@ -515,7 +526,7 @@ class SAPNCoordinator(DataUpdateCoordinator[SyncStatus]):
             None,
         )
         wanted = schedule.channels & set(enabled)
-        if schedule.supply_charge and primary:
+        if schedule.has_fixed_costs and primary:
             wanted.add(primary)
         channels = {}
         for channel in sorted(wanted):
@@ -525,7 +536,7 @@ class SAPNCoordinator(DataUpdateCoordinator[SyncStatus]):
                 kind,
                 f"{self._statistic_name(nmi, enabled[channel])} {kind}",
             )
-        return channels, primary if schedule.supply_charge else None
+        return channels, primary if schedule.has_fixed_costs else None
 
     async def _async_update_costs(
         self, nmi: str, changed: set[date], rebuild: bool = False
@@ -564,7 +575,9 @@ class SAPNCoordinator(DataUpdateCoordinator[SyncStatus]):
             f"{currency}|{tz}|{sorted((c, k) for c, (k, _) in channels.items())}"
             f"|{supply_channel}",
         )
-        full = rebuild or saved.get("signature") != signature
+        # A month's demand charge depends on every hour in it, so those costs
+        # are always rebuilt in full.
+        full = rebuild or bool(schedule.demand) or saved.get("signature") != signature
         streams = {
             channel: stream
             for channel in channels
@@ -595,8 +608,11 @@ class SAPNCoordinator(DataUpdateCoordinator[SyncStatus]):
             )
             for channel in streams
         }
+        returns = {
+            channel for channel, (kind, _) in channels.items() if kind == "compensation"
+        }
         costs = await self.hass.async_add_executor_job(
-            _price_channels, schedule, energy, supply_channel, tz
+            _price_channels, schedule, energy, supply_channel, returns, tz
         )
         for channel, points in costs.items():
             metadata = cost_metadata(stat_ids[channel], channels[channel][1], currency)

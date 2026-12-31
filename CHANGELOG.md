@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Cost schedules can hold other fixed charges (per day or per month), demand
+  charges (per kVA, with a power factor), and a GST switch, so a schedule can
+  cover a whole bill.
+- Cost schedules can be imported from a pasted JSON file.
+
 ## 1.2.1
 
 ### Added

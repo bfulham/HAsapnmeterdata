@@ -47,6 +47,9 @@ from .const import (
     CONF_COST_SCHEDULES,
     CONF_DEMAND,
     CONF_DEMAND_BASIS,
+    CONF_DEMAND_MEASURE,
+    CONF_DEMAND_MINIMUM,
+    CONF_DEMAND_MONTHS,
     CONF_DEMAND_PRICE,
     CONF_GST,
     CONF_METER_NAMES,
@@ -64,6 +67,8 @@ from .const import (
     CONF_SUPPLY_CHARGE,
     DEMAND_BASES,
     DEMAND_BASIS_MONTH,
+    DEMAND_MEASURE_HIGHEST,
+    DEMAND_MEASURES,
     DISCOVERY_DAYS,
     DOMAIN,
     LOGGER,
@@ -429,10 +434,20 @@ def _describe_demand(charge: Mapping[str, Any]) -> str:
     end = _clock(charge.get(CONF_RATE_END, "00:00"))
     when = "all day" if start == end else f"{start}-{end}"
     basis = "yearly peak" if charge.get(CONF_DEMAND_BASIS) == "year" else "monthly peak"
-    return (
-        f"{charge[CONF_RATE_NAME]}: ${charge[CONF_DEMAND_PRICE]:g}/kVA a month on "
-        f"the {basis}, {when}, {charge.get(CONF_RATE_DAYS, RATE_DAYS_ALL)}"
+    measure = (
+        "daily average"
+        if charge.get(CONF_DEMAND_MEASURE) == "daily_average"
+        else "highest half hour"
     )
+    text = (
+        f"{charge[CONF_RATE_NAME]}: ${charge[CONF_DEMAND_PRICE]:g}/kVA a month on "
+        f"the {basis} ({measure}), {when}, {charge.get(CONF_RATE_DAYS, RATE_DAYS_ALL)}"
+    )
+    if months := charge.get(CONF_DEMAND_MONTHS):
+        text += ", months " + ", ".join(str(m) for m in months)
+    if charge.get(CONF_DEMAND_MINIMUM):
+        text += f", at least {charge[CONF_DEMAND_MINIMUM]:g} kVA"
+    return text
 
 
 class SAPNOptionsFlow(_MeterSteps, OptionsFlow):
@@ -843,7 +858,12 @@ class SAPNOptionsFlow(_MeterSteps, OptionsFlow):
                 CONF_RATE_END: user_input[CONF_RATE_END],
                 CONF_RATE_DAYS: user_input[CONF_RATE_DAYS],
                 CONF_DEMAND_BASIS: user_input[CONF_DEMAND_BASIS],
+                CONF_DEMAND_MEASURE: user_input[CONF_DEMAND_MEASURE],
             }
+            if months := user_input.get(CONF_DEMAND_MONTHS):
+                demand[CONF_DEMAND_MONTHS] = sorted(int(m) for m in months)
+            if minimum := user_input.get(CONF_DEMAND_MINIMUM):
+                demand[CONF_DEMAND_MINIMUM] = minimum
             self._schedules.setdefault(nmi, {}).setdefault(CONF_DEMAND, []).append(
                 demand
             )
@@ -864,12 +884,38 @@ class SAPNOptionsFlow(_MeterSteps, OptionsFlow):
                         )
                     ),
                     vol.Required(
+                        CONF_DEMAND_MEASURE, default=DEMAND_MEASURE_HIGHEST
+                    ): SelectSelector(
+                        SelectSelectorConfig(
+                            options=list(DEMAND_MEASURES),
+                            translation_key="demand_measure",
+                            mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                    vol.Required(
                         CONF_DEMAND_BASIS, default=DEMAND_BASIS_MONTH
                     ): SelectSelector(
                         SelectSelectorConfig(
                             options=list(DEMAND_BASES),
                             translation_key="demand_basis",
                             mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                    vol.Optional(CONF_DEMAND_MONTHS): SelectSelector(
+                        SelectSelectorConfig(
+                            options=[str(month) for month in range(1, 13)],
+                            multiple=True,
+                            translation_key="months",
+                            mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                    vol.Optional(CONF_DEMAND_MINIMUM): NumberSelector(
+                        NumberSelectorConfig(
+                            min=0,
+                            max=100000,
+                            step="any",
+                            mode=NumberSelectorMode.BOX,
+                            unit_of_measurement="kVA",
                         )
                     ),
                 }

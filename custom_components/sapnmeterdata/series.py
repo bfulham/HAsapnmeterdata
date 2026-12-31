@@ -25,6 +25,9 @@ class DaySummary:
     day: date
     hours: tuple[float | None, ...]
     final: bool
+    # kWh in each half hour of the day (empty if the meter's intervals do not
+    # divide a half hour), used to find the highest demand.
+    half_hours: tuple[float | None, ...] = ()
 
     def points(self) -> dict[datetime, float]:
         """Return complete hours keyed by their UTC start."""
@@ -58,7 +61,21 @@ def summarize_day(readings: DayReadings) -> DaySummary | None:
             hours.append(None)
         else:
             hours.append(round(sum(chunk) * multiplier, PRECISION))  # type: ignore[arg-type]
-    return DaySummary(day=readings.day, hours=tuple(hours), final=readings.is_final)
+    halves: list[float | None] = []
+    if 30 % readings.interval_minutes == 0:
+        per_half = 30 // readings.interval_minutes
+        for half in range(48):
+            chunk = readings.values[half * per_half : (half + 1) * per_half]
+            if len(chunk) != per_half or any(value is None for value in chunk):
+                halves.append(None)
+            else:
+                halves.append(round(sum(chunk) * multiplier, PRECISION))  # type: ignore[arg-type]
+    return DaySummary(
+        day=readings.day,
+        hours=tuple(hours),
+        final=readings.is_final,
+        half_hours=tuple(halves),
+    )
 
 
 def summarize_nem12(

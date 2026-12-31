@@ -107,3 +107,27 @@ def test_build_rows_continues_the_sum() -> None:
         (hour, 1.5, 11.5),
         (hour + timedelta(hours=1), 2.0, 13.5),
     ]
+
+
+def test_half_hours_are_kept_for_demand() -> None:
+    """Five-minute readings are also summed into 48 half hours."""
+    summary = _summary(date(2026, 7, 1), [float(i) for i in range(288)])
+    assert len(summary.half_hours) == 48
+    assert summary.half_hours[0] == pytest.approx(sum(range(6)))
+    assert summary.half_hours[47] == pytest.approx(sum(range(282, 288)))
+    assert sum(summary.half_hours) == pytest.approx(sum(range(288)))
+
+
+def test_a_missing_interval_blanks_its_half_hour() -> None:
+    """A half hour with a gap is unknown, and the next one is not."""
+    values: list[float | None] = [1.0] * 288
+    values[7] = None
+    summary = _summary(date(2026, 7, 1), values)
+    assert summary.half_hours[1] is None
+    assert summary.half_hours[0] == pytest.approx(6.0)
+    assert summary.half_hours[2] == pytest.approx(6.0)
+
+
+def test_hourly_meters_have_no_half_hours() -> None:
+    """Hourly readings cannot be split into half hours."""
+    assert _summary(date(2026, 7, 1), [1.0] * 24).half_hours == ()

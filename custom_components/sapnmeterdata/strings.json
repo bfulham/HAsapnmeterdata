@@ -147,10 +147,16 @@
           "start": "From",
           "end": "Until",
           "days": "Days",
-          "basis": "Highest demand taken from"
+          "measure": "Demand is",
+          "basis": "Highest demand taken from",
+          "months": "Only measure in these months",
+          "minimum": "Bill at least (kVA)"
         },
         "data_description": {
-          "basis": "A yearly charge uses the highest demand in the last twelve months."
+          "measure": "The highest half hour, or the highest of each day's average over the times above.",
+          "basis": "A yearly charge uses the highest demand in the last twelve months.",
+          "months": "Optional. Leave empty to measure all year.",
+          "minimum": "Optional. Use this when the peak was set before your data starts."
         }
       },
       "remove_demand": {
@@ -227,6 +233,28 @@
       "options": {
         "day": "Every day",
         "month": "Every month"
+      }
+    },
+    "demand_measure": {
+      "options": {
+        "highest": "The highest half hour",
+        "daily_average": "The highest daily average"
+      }
+    },
+    "months": {
+      "options": {
+        "1": "January",
+        "2": "February",
+        "3": "March",
+        "4": "April",
+        "5": "May",
+        "6": "June",
+        "7": "July",
+        "8": "August",
+        "9": "September",
+        "10": "October",
+        "11": "November",
+        "12": "December"
       }
     },
     "demand_basis": {

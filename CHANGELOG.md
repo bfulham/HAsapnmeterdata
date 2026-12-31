@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Demand charges are worked out from the half-hour readings, so they match how
+  SAPN measures demand, instead of from hourly energy. Costs for meters with a
+  demand charge are fetched again from SAPN once to get them.
+- Demand charges can be limited to some months, measured as a daily average
+  over their times, and given a minimum.
+
 ## 1.3.0
 
 ### Added

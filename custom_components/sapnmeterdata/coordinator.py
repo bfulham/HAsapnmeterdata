@@ -61,6 +61,7 @@ from .const import (
     STORE_VERSION,
 )
 from .cost import (
+    HALF_HOUR,
     CostSchedule,
     add_costs,
     add_fixed_charges,
@@ -193,6 +194,7 @@ def _price_channels(
     fixed_channel: str | None,
     returns: set[str],
     tz: tzinfo,
+    half_hours: Mapping[datetime, float],
 ) -> dict[str, dict[datetime, float]]:
     """Return each channel's hourly costs.
 
@@ -204,7 +206,7 @@ def _price_channels(
         priced = price_channel(schedule, channel, hours, tz)
         if channel == fixed_channel:
             priced = add_fixed_charges(priced, hours, schedule)
-            priced = add_costs(priced, demand_costs(schedule, hours, tz))
+            priced = add_costs(priced, demand_costs(schedule, hours, tz, half_hours))
         if schedule.gst and channel not in returns:
             priced = apply_gst(priced)
         costs[channel] = priced
@@ -232,6 +234,10 @@ class SAPNCoordinator(DataUpdateCoordinator[SyncStatus]):
         self._streams: dict[str, Stream] = {}
         # Per meter: the cost schedule last applied and the statistics it wrote.
         self._costs: dict[str, dict[str, Any]] = {}
+        # Per meter and channel: kWh in each half hour of each day, kept so that
+        # demand charges can be worked out exactly. Only kept for meters whose
+        # cost schedule has a demand charge.
+        self._half_hours: dict[str, dict[str, dict[str, list[float | None]]]] = {}
         self._lock = asyncio.Lock()
         self._failures = 0
         self._login_failures = 0
@@ -257,6 +263,7 @@ class SAPNCoordinator(DataUpdateCoordinator[SyncStatus]):
             for stat_id, raw in stored.get("streams", {}).items()
         }
         self._costs = stored.get("costs", {})
+        self._half_hours = stored.get("half_hours", {})
         if last_success := stored.get("last_success"):
             self._last_success = dt_util.parse_datetime(last_success)
         self.data = self._status(STATUS_SYNCING)
@@ -272,6 +279,7 @@ class SAPNCoordinator(DataUpdateCoordinator[SyncStatus]):
                     self._last_success.isoformat() if self._last_success else None
                 ),
                 "costs": self._costs,
+                "half_hours": self._half_hours,
             }
         )
 
@@ -476,7 +484,9 @@ class SAPNCoordinator(DataUpdateCoordinator[SyncStatus]):
             enabled = enabled_channels(options, nmi, known | set(history))
 
         newest = _newest_day(data)
-        rebuild_costs = False
+        rebuild_costs = await self._async_collect_half_hours(
+            client, nmi, latest, data, history
+        )
         for channel, name in enabled.items():
             stat_id = statistic_id(nmi, channel)
             if stream := self._streams.get(stat_id):
@@ -507,6 +517,56 @@ class SAPNCoordinator(DataUpdateCoordinator[SyncStatus]):
             except Exception:
                 LOGGER.exception("Could not update SAPN costs for %s", nmi)
         await self._async_save()
+
+    def _schedule_for(self, nmi: str) -> CostSchedule | None:
+        """Return the meter's cost schedule, if it has one."""
+        return parse_schedule(
+            self.config_entry.options.get(CONF_COST_SCHEDULES, {}).get(nmi)
+            if nmi in self.nmis
+            else None
+        )
+
+    async def _async_collect_half_hours(
+        self,
+        client: SAPNClient,
+        nmi: str,
+        latest: date,
+        data: ChannelDays,
+        history: ChannelDays,
+    ) -> bool:
+        """Keep the half-hour readings that demand charges need.
+
+        Returns whether costs must be rebuilt because earlier days were added.
+        """
+        schedule = self._schedule_for(nmi)
+        channel = self._cost_channels(nmi, schedule)[1] if schedule else None
+        if schedule is None or not schedule.demand or channel is None:
+            self._half_hours.pop(nmi, None)
+            return False
+        kept = self._half_hours.setdefault(nmi, {})
+        rebuilt = False
+        if not kept.get(channel):
+            # Demand charges were added after this meter's history was
+            # imported, so fetch it again for its half-hour readings.
+            history = history or await self._async_fetch_history(client, nmi, latest)
+            rebuilt = True
+        for days_by_channel in (data, history):
+            for name, days in days_by_channel.items():
+                store = kept.setdefault(name, {})
+                for day, summary in days.items():
+                    if summary.half_hours:
+                        store[day.isoformat()] = list(summary.half_hours)
+        return rebuilt
+
+    def _stored_half_hours(self, nmi: str, channel: str) -> dict[datetime, float]:
+        """Return the kept half-hour readings as UTC start -> kWh."""
+        readings: dict[datetime, float] = {}
+        for day, values in self._half_hours.get(nmi, {}).get(channel, {}).items():
+            start = day_start_utc(date.fromisoformat(day))
+            for index, value in enumerate(values):
+                if value is not None:
+                    readings[start + index * HALF_HOUR] = value
+        return readings
 
     def _cost_channels(
         self, nmi: str, schedule: CostSchedule
@@ -547,11 +607,7 @@ class SAPNCoordinator(DataUpdateCoordinator[SyncStatus]):
         ``rebuild`` is set); otherwise only the ``changed`` days are repriced.
         """
         saved = self._costs.get(nmi, {})
-        schedule = parse_schedule(
-            self.config_entry.options.get(CONF_COST_SCHEDULES, {}).get(nmi)
-            if nmi in self.nmis
-            else None
-        )
+        schedule = self._schedule_for(nmi)
         channels, supply_channel = (
             self._cost_channels(nmi, schedule) if schedule else ({}, None)
         )
@@ -612,7 +668,13 @@ class SAPNCoordinator(DataUpdateCoordinator[SyncStatus]):
             channel for channel, (kind, _) in channels.items() if kind == "compensation"
         }
         costs = await self.hass.async_add_executor_job(
-            _price_channels, schedule, energy, supply_channel, returns, tz
+            _price_channels,
+            schedule,
+            energy,
+            supply_channel,
+            returns,
+            tz,
+            self._stored_half_hours(nmi, supply_channel) if supply_channel else {},
         )
         for channel, points in costs.items():
             metadata = cost_metadata(stat_ids[channel], channels[channel][1], currency)

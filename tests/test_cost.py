@@ -400,3 +400,123 @@ def test_import_rejects(text: str, message: str) -> None:
     """A file that cannot be used says what is wrong."""
     with pytest.raises(ScheduleImportError, match=message):
         import_schedule(text, CHANNELS, "20012345678")
+
+
+def at(day: date, hour: int, minute: int = 0) -> datetime:
+    return datetime(day.year, day.month, day.day, hour, minute, tzinfo=UTC)
+
+
+def halves(day: date, kw: float) -> dict[datetime, float]:
+    """Return a day of half hours drawing ``kw`` kilowatts."""
+    return {at(day, h, m): kw / 2 for h in range(24) for m in (0, 30)}
+
+
+def test_demand_uses_exact_half_hours_over_hourly_energy() -> None:
+    """A short spike counts in full, not averaged over its hour."""
+    schedule = CostSchedule((), demand=(DemandCharge("Capacity", 2.0),))
+    load = utc_day(TUESDAY)  # 1 kW all day
+    spike = {at(TUESDAY, 10): 1.0, at(TUESDAY, 10, 30): 0.0}  # 2 kW then 0
+    assert total(demand_costs(schedule, load, UTC)) == pytest.approx(2.0, abs=1e-4)
+    exact = demand_costs(schedule, load, UTC, spike)
+    assert total(exact) == pytest.approx(4.0, abs=1e-4)
+
+
+def test_daily_average_demand_is_the_highest_day() -> None:
+    """The measure can be each day's average over the times, not one peak."""
+    window = dict(start=17 * 60, end=21 * 60)
+    load = {**utc_day(TUESDAY), **utc_day(TUESDAY + timedelta(days=1))}
+    slots = {**halves(TUESDAY, 1.0), **halves(TUESDAY + timedelta(days=1), 1.0)}
+    for minute in (0, 30):  # One hour of 5 kW in the 4-hour window.
+        slots[at(TUESDAY, 18, minute)] = 2.5
+    highest = CostSchedule((), demand=(DemandCharge("P", 1.0, **window),))
+    average = CostSchedule(
+        (),
+        demand=(DemandCharge("P", 1.0, **window, measure="daily_average"),),
+    )
+    assert total(demand_costs(highest, load, UTC, slots)) == pytest.approx(
+        5.0, abs=1e-4
+    )
+    # (3 hours at 1 kW + 1 hour at 5 kW) / 4 hours = 2 kW.
+    assert total(demand_costs(average, load, UTC, slots)) == pytest.approx(
+        2.0, abs=1e-4
+    )
+
+
+def test_demand_can_be_limited_to_some_months() -> None:
+    """Only the chosen months set the peak."""
+    december = date(2026, 12, 8)
+    june = date(2026, 6, 9)
+    load = {**load_with_peak(december, 10, 3.0), **load_with_peak(june, 10, 8.0)}
+    summer = (11, 12, 1, 2, 3)
+    monthly = CostSchedule((), demand=(DemandCharge("P", 1.0, months=summer),))
+
+    def month_total(month: int) -> float:
+        costs = demand_costs(monthly, load, UTC)
+        return sum(v for hour, v in costs.items() if hour.month == month)
+
+    assert month_total(12) == pytest.approx(3.0, abs=1e-4)
+    assert month_total(6) == pytest.approx(0.0, abs=1e-4)
+
+
+def test_yearly_peak_carries_through_the_following_months() -> None:
+    """Later months pay a yearly peak set earlier, within twelve months."""
+    summer = (11, 12, 1, 2, 3)
+    load = {
+        **load_with_peak(date(2026, 1, 13), 10, 6.0),
+        **load_with_peak(date(2026, 6, 9), 10, 9.0),  # Outside the months.
+    }
+    schedule = CostSchedule(
+        (), demand=(DemandCharge("P", 1.0, basis="year", months=summer),)
+    )
+    costs = demand_costs(schedule, load, UTC)
+    june = sum(v for hour, v in costs.items() if hour.month == 6)
+    assert june == pytest.approx(6.0, abs=1e-4)
+
+
+def test_minimum_demand_covers_a_peak_before_the_data() -> None:
+    """A yearly charge bills at least the minimum."""
+    schedule = CostSchedule(
+        (), demand=(DemandCharge("P", 2.0, basis="year", minimum=5.0),)
+    )
+    costs = demand_costs(schedule, load_with_peak(TUESDAY, 10, 1.0), UTC)
+    assert total(costs) == pytest.approx(10.0, abs=1e-4)
+
+
+def test_parse_and_import_the_new_demand_fields() -> None:
+    """Months, measure and minimum survive an import and a parse."""
+    text = json.dumps(
+        {
+            "demand": [
+                {
+                    "name": "Peak",
+                    "price": 1.0,
+                    "measure": "daily_average",
+                    "months": [3, 1, 2, 3],
+                    "minimum": 250,
+                }
+            ]
+        }
+    )
+    saved = import_schedule(text, CHANNELS, "20012345678")
+    assert saved["demand"][0]["months"] == [1, 2, 3]
+    parsed = parse_schedule(saved)
+    assert parsed is not None
+    charge = parsed.demand[0]
+    assert (charge.months, charge.measure, charge.minimum) == (
+        (1, 2, 3),
+        "daily_average",
+        250.0,
+    )
+    for bad in ([0], [13], ["1"], "1", [True]):
+        with pytest.raises(ScheduleImportError, match="months"):
+            import_schedule(
+                json.dumps({"demand": [{"name": "P", "price": 1, "months": bad}]}),
+                CHANNELS,
+                "20012345678",
+            )
+    with pytest.raises(ScheduleImportError, match="measure"):
+        import_schedule(
+            json.dumps({"demand": [{"name": "P", "price": 1, "measure": "x"}]}),
+            CHANNELS,
+            "20012345678",
+        )

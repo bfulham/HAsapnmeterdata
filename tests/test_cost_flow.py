@@ -265,6 +265,9 @@ async def test_add_and_remove_charges_and_demand(hass: HomeAssistant) -> None:
             "end": "21:00:00",
             "days": "weekdays",
             "basis": "month",
+            "measure": "highest",
+            "months": ["11", "12", "1", "2", "3"],
+            "minimum": 300.0,
         },
     )
     result = await go(hass, result, "cost_settings")
@@ -274,7 +277,10 @@ async def test_add_and_remove_charges_and_demand(hass: HomeAssistant) -> None:
     lines = result["description_placeholders"]["rates"]
     assert "Metering: $3 a month" in lines
     assert "Access: $1 a day" in lines
-    assert "Capacity: $1.5/kVA a month on the monthly peak, 16:00-21:00" in lines
+    assert (
+        "Capacity: $1.5/kVA a month on the monthly peak (highest half hour), "
+        "16:00-21:00, weekdays, months 1, 2, 3, 11, 12, at least 300 kVA"
+    ) in lines
     assert "GST is added" in lines
     assert "Power factor 0.9" in lines
 
@@ -287,6 +293,9 @@ async def test_add_and_remove_charges_and_demand(hass: HomeAssistant) -> None:
     schedule = entry.options[CONF_COST_SCHEDULES][NMI]
     assert [charge["name"] for charge in schedule["charges"]] == ["Access"]
     assert schedule["demand"][0]["price"] == 1.5
+    assert schedule["demand"][0]["months"] == [1, 2, 3, 11, 12]
+    assert schedule["demand"][0]["minimum"] == 300.0
+    assert schedule["demand"][0]["measure"] == "highest"
     assert schedule["gst"] is True
     assert schedule["power_factor"] == 0.9
 

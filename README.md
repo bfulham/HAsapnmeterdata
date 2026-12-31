@@ -87,12 +87,22 @@ hold the rest of a bill, all added to the first consumption channel's cost:
 - A **daily supply charge** and any number of other **fixed charges**
   (access, metering, regulated and so on), each per day or per month. Enter
   dollars as on your bill, for example 1.05, not 105 cents.
-- **Demand charges** in dollars per kVA each month. The demand is the highest
-  hourly use inside the charge's times, divided by the **power factor** (set
-  under GST and power factor) to estimate kVA, and each month's charge is
-  spread over that month's hours. A yearly charge uses the highest demand in
-  the last twelve months. Hourly energy stands in for demand, so a short
-  spike can be missed and the result is an estimate.
+- **Demand charges** in dollars per kVA each month. The demand is worked out
+  from your half-hour readings, so it matches how SAPN measures it, and is
+  divided by the **power factor** (set under GST and power factor) to turn kW
+  into kVA. Each month's charge is spread over that month's hours.
+  - **Demand is** the highest half hour, or the highest of each day's average
+    over the charge's times (SAPN's peak demand is a 4-hour average).
+  - **Highest demand taken from** each month, or the last twelve months for a
+    yearly charge.
+  - **Only measure in these months** limits the measuring to some months, for
+    example November to March for a summer peak. A yearly charge keeps that
+    peak for the rest of the year.
+  - **Bill at least** gives a minimum in kVA, for a peak that was set before
+    your data starts. It stays in force, so remove it once your data covers a
+    whole year.
+  The half-hour readings are kept by the integration once a demand charge is
+  set, and are fetched again from SAPN the next sync if they are missing.
 - **GST**: switch it on to add 10% to costs (not to feed-in credits) if you
   enter prices without GST.
 - Charges that apply per kWh at set times, such as network, loss-factor,
@@ -124,7 +134,9 @@ are required:
 ```
 
 `days` is `all`, `weekdays` or `weekends`; a charge's `period` is `day` or
-`month`; a demand `basis` is `month` or `year`; prices are c/kWh and charges
+`month`; a demand `basis` is `month` or `year`, its `measure` is `highest` or
+`daily_average`, and it may also have `months` (a list of 1 to 12) and
+`minimum` (kVA); prices are c/kWh and charges
 are dollars. A `meter` (NMI) is optional, and if given it must match the
 meter being edited. Pasting a bill into Claude and asking for this file is a
 quick way to make one.

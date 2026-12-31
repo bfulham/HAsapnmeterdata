@@ -22,7 +22,7 @@ import json
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import date, datetime, tzinfo
+from datetime import date, datetime, timedelta, tzinfo
 from typing import Any
 
 from .const import (
@@ -35,6 +35,9 @@ from .const import (
     CONF_CHARGES,
     CONF_DEMAND,
     CONF_DEMAND_BASIS,
+    CONF_DEMAND_MEASURE,
+    CONF_DEMAND_MINIMUM,
+    CONF_DEMAND_MONTHS,
     CONF_DEMAND_PRICE,
     CONF_GST,
     CONF_POWER_FACTOR,
@@ -51,6 +54,9 @@ from .const import (
     DEMAND_BASES,
     DEMAND_BASIS_MONTH,
     DEMAND_BASIS_YEAR,
+    DEMAND_MEASURE_AVERAGE,
+    DEMAND_MEASURE_HIGHEST,
+    DEMAND_MEASURES,
     GST_RATE,
     RATE_DAYS,
     RATE_DAYS_ALL,
@@ -62,7 +68,7 @@ from .series import NEM_TIME, PRECISION
 MINUTES_PER_DAY = 24 * 60
 MINUTES_PER_WEEK = 7 * MINUTES_PER_DAY
 # Changing how costs are calculated rebuilds every saved cost statistic.
-COST_VERSION = 1
+COST_VERSION = 2
 
 
 def parse_minutes(value: str) -> int:
@@ -123,6 +129,11 @@ class DemandCharge:
     end: int = 0
     days: str = RATE_DAYS_ALL
     basis: str = DEMAND_BASIS_MONTH
+    # Months of the year in which demand is measured (empty: all of them).
+    months: tuple[int, ...] = ()
+    measure: str = DEMAND_MEASURE_HIGHEST
+    # Demand to bill at least, for a peak set before the data starts.
+    minimum: float = 0.0
 
     def window(self) -> Rate:
         """Return the times of day the demand is measured, as a rate."""
@@ -199,6 +210,7 @@ def parse_schedule(raw: Mapping[str, Any] | None) -> CostSchedule | None:
     for item in raw.get(CONF_DEMAND, []):
         try:
             basis = item.get(CONF_DEMAND_BASIS, DEMAND_BASIS_MONTH)
+            measure = item.get(CONF_DEMAND_MEASURE, DEMAND_MEASURE_HIGHEST)
             demand.append(
                 DemandCharge(
                     name=str(item.get(CONF_RATE_NAME) or "Demand"),
@@ -207,6 +219,13 @@ def parse_schedule(raw: Mapping[str, Any] | None) -> CostSchedule | None:
                     end=_time(item, CONF_RATE_END),
                     days=item.get(CONF_RATE_DAYS, RATE_DAYS_ALL),
                     basis=basis if basis in DEMAND_BASES else DEMAND_BASIS_MONTH,
+                    months=tuple(
+                        sorted({int(m) for m in item.get(CONF_DEMAND_MONTHS, [])})
+                    ),
+                    measure=measure
+                    if measure in DEMAND_MEASURES
+                    else DEMAND_MEASURE_HIGHEST,
+                    minimum=float(item.get(CONF_DEMAND_MINIMUM) or 0.0),
                 )
             )
         except (KeyError, TypeError, ValueError):
@@ -271,6 +290,24 @@ def _clock_times(item: Mapping[str, Any], where: str) -> dict[str, str]:
             ) from err
         times[key] = f"{minutes // 60 % 24:02d}:{minutes % 60:02d}:00"
     return times
+
+
+def _demand_extras(item: Mapping[str, Any], where: str) -> dict[str, Any]:
+    extras: dict[str, Any] = {}
+    months = item.get(CONF_DEMAND_MONTHS)
+    if months is not None:
+        if not isinstance(months, list) or not all(
+            isinstance(m, int) and not isinstance(m, bool) and 1 <= m <= 12
+            for m in months
+        ):
+            raise ScheduleImportError(
+                f"{where}: 'months' must be a list of numbers from 1 to 12"
+            )
+        if months:
+            extras[CONF_DEMAND_MONTHS] = sorted(set(months))
+    if minimum := _number(item, CONF_DEMAND_MINIMUM, where):
+        extras[CONF_DEMAND_MINIMUM] = minimum
+    return extras
 
 
 def _objects(raw: Mapping[str, Any], key: str) -> list[Mapping[str, Any]]:
@@ -375,6 +412,14 @@ def import_schedule(
                 CONF_DEMAND_BASIS: _choice(
                     item, CONF_DEMAND_BASIS, DEMAND_BASES, DEMAND_BASIS_MONTH, where
                 ),
+                CONF_DEMAND_MEASURE: _choice(
+                    item,
+                    CONF_DEMAND_MEASURE,
+                    DEMAND_MEASURES,
+                    DEMAND_MEASURE_HIGHEST,
+                    where,
+                ),
+                **_demand_extras(item, where),
                 **_clock_times(item, where),
             }
         )
@@ -512,18 +557,67 @@ def _month_index(day: date) -> int:
     return day.year * 12 + day.month - 1
 
 
+HALF_HOUR = timedelta(minutes=30)
+
+
+def half_hour_load(
+    load: Mapping[datetime, float],
+    half_hours: Mapping[datetime, float] | None = None,
+) -> dict[datetime, float]:
+    """Return the kWh in each half hour, from ``load`` and exact ``half_hours``.
+
+    An hour of ``load`` with no exact half hours counts as two equal halves.
+    """
+    slots: dict[datetime, float] = {}
+    for hour, kwh in load.items():
+        slots[hour] = slots[hour + HALF_HOUR] = kwh / 2
+    slots.update(half_hours or {})
+    return slots
+
+
+def _highest_demands(
+    charge: DemandCharge,
+    slots: Mapping[datetime, float],
+    tz: tzinfo,
+) -> dict[int, float]:
+    """Return each month's highest demand in kW for one charge."""
+    flags = _window_flags(charge.window())
+    daily: dict[date, list[float]] = {}
+    for slot, kwh in slots.items():
+        day = slot.astimezone(NEM_TIME).date()
+        if charge.months and day.month not in charge.months:
+            continue
+        local = slot.astimezone(tz)
+        first = local.weekday() * MINUTES_PER_DAY + local.hour * 60 + local.minute
+        if sum(flags[first : first + 30]) >= 15:
+            daily.setdefault(day, []).append(kwh * 2)  # kWh in 30 minutes -> kW
+    peaks: dict[int, float] = {}
+    for day, values in daily.items():
+        value = (
+            sum(values) / len(values)
+            if charge.measure == DEMAND_MEASURE_AVERAGE
+            else max(values)
+        )
+        month = _month_index(day)
+        peaks[month] = max(peaks.get(month, 0.0), value)
+    return peaks
+
+
 def demand_costs(
     schedule: CostSchedule,
     load: Mapping[datetime, float],
     tz: tzinfo,
+    half_hours: Mapping[datetime, float] | None = None,
 ) -> dict[datetime, float]:
     """Return the hourly share of each month's demand charges.
 
-    ``load`` is the energy in each hour, in kWh, which is the average kW over
-    the hour. A month's demand is its highest hour inside the charge's times,
-    divided by the power factor to estimate kVA; a yearly charge uses the
-    highest of the last twelve months. The month's charge is spread evenly
-    over its hours. Hours are grouped into months by NEM date.
+    ``load`` is the energy in each hour, in kWh, and ``half_hours`` the exact
+    energy in each half hour where it is known. A charge's demand for a month
+    is its highest half hour (or, for a daily average, the highest of each
+    day's average) inside the charge's times and months, divided by the power
+    factor to estimate kVA. A yearly charge uses the highest of the last twelve
+    months. The month's charge is spread evenly over its hours, which are
+    grouped into months by NEM date.
     """
     if not schedule.demand or not load:
         return {}
@@ -532,25 +626,19 @@ def demand_costs(
         months.setdefault(_month_index(hour.astimezone(NEM_TIME).date()), []).append(
             hour
         )
+    slots = half_hour_load(load, half_hours)
     result: dict[datetime, float] = {}
     for charge in schedule.demand:
-        flags = _window_flags(charge.window())
-        peaks: dict[int, float] = {}
-        for month, hours in months.items():
-            peak = 0.0
-            for hour in hours:
-                local = hour.astimezone(tz)
-                first = (
-                    local.weekday() * MINUTES_PER_DAY + local.hour * 60 + local.minute
-                )
-                if sum(flags[first : first + 60]) >= 30:
-                    peak = max(peak, load[hour])
-            peaks[month] = peak
+        peaks = _highest_demands(charge, slots, tz)
         for month, hours in months.items():
             if charge.basis == DEMAND_BASIS_YEAR:
-                peak = max(v for m, v in peaks.items() if 0 <= month - m <= 11)
+                peak = max(
+                    (v for m, v in peaks.items() if 0 <= month - m <= 11), default=0.0
+                )
             else:
-                peak = peaks[month]
+                peak = peaks.get(month, 0.0)
+            if not charge.months or peak or charge.basis == DEMAND_BASIS_YEAR:
+                peak = max(peak, charge.minimum)
             share = peak / schedule.power_factor * charge.price / len(hours)
             for hour in hours:
                 result[hour] = result.get(hour, 0.0) + share

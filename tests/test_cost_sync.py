@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
 
 import pytest
@@ -9,6 +10,7 @@ from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant
 
 from custom_components.sapnmeterdata.const import CONF_COST_SCHEDULES
+from custom_components.sapnmeterdata.series import NEM_TIME
 from custom_components.sapnmeterdata.statistics import cost_statistic_id
 
 from .common import FIRST, LATEST, NMI, ONE_DAY, OPTIONS, FakePortal, async_setup
@@ -174,3 +176,21 @@ async def test_demand_charge_is_charged_once_a_month(
     months = {(start.year, start.month) for start, _, _ in rows}
     # Each month contributes 0.12 kW x $10, so the running total ends there.
     assert rows[-1][2] == pytest.approx(0.12 * 10.0 * len(months), abs=0.05)
+
+
+async def test_demand_uses_the_half_hour_readings(
+    hass: HomeAssistant, portal: FakePortal
+) -> None:
+    """A spike inside one half hour sets the month's demand in full."""
+    portal.add(NMI, "E1", FIRST, LATEST, kwh=0.01)  # a steady 0.12 kW
+    values = portal.data[(NMI, "E1")][date(2026, 9, 10)][0]
+    for index in range(120, 126):  # One half hour at 0.1 kWh an interval.
+        values[index] = 0.1
+    await async_setup(hass, options({"demand": [{"name": "Capacity", "price": 10.0}]}))
+
+    rows = await async_rows(hass, E1_COST)
+    september = sum(
+        state for start, state, _ in rows if start.astimezone(NEM_TIME).month == 9
+    )
+    # 0.6 kWh in half an hour is 1.2 kW, not the hour's 0.66.
+    assert september == pytest.approx(1.2 * 10.0, abs=0.01)
